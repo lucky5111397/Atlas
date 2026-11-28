@@ -393,10 +393,10 @@ export default function VaultPage() {
           </motion.div>
           <motion.div whileHover={{ scale: 1.02 }} whileTap={{ scale: 0.98 }}>
             <Link
-              href="/automation"
+              href="/mcp"
               className="cohere-btn-outline py-3 px-5 text-xs font-semibold flex items-center justify-center gap-2"
             >
-              <span>Configure No-Code Rules</span>
+              <span>Connect MCP Client</span>
               <ArrowRight className="w-4 h-4" />
             </Link>
           </motion.div>

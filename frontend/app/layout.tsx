@@ -1,6 +1,6 @@
 import './globals.css';
 import type { Metadata } from 'next';
-import { Inter_Tight, JetBrains_Mono } from 'next/font/google';
+import { Inter_Tight, JetBrains_Mono, Playfair_Display } from 'next/font/google';
 import { WalletProvider } from '../context/WalletContext';
 import { AuthProvider } from '../context/AuthContext';
 import { AuthGate } from '../components/AuthGate';
@@ -17,6 +17,14 @@ const jetbrainsMono = JetBrains_Mono({
   subsets: ['latin'],
   weight: ['400', '500', '600'],
   variable: '--font-jetbrains-mono',
+  display: 'swap'
+});
+
+const playfairDisplay = Playfair_Display({
+  subsets: ['latin'],
+  weight: ['600'],
+  style: ['italic'],
+  variable: '--font-playfair',
   display: 'swap'
 });
 
@@ -37,7 +45,7 @@ export default function RootLayout({
   children: React.ReactNode;
 }) {
   return (
-    <html lang="en" className={`light ${interTight.variable} ${jetbrainsMono.variable}`}>
+    <html lang="en" className={`light ${interTight.variable} ${jetbrainsMono.variable} ${playfairDisplay.variable}`}>
       <body className="bg-[#fbf8f3] min-h-screen text-[#1c1917] flex flex-col font-sans selection:bg-emerald-700/15 selection:text-stone-900 relative overflow-x-clip">
         <AuthProvider>
           <WalletProvider>

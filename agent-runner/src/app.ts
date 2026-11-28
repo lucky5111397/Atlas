@@ -43,6 +43,13 @@ import {
   createStrategyDraftGenerator,
   type StrategyDraftGenerator
 } from './ai/strategyDraft.js';
+import { interpretPaperTradeWithAi } from './ai/paperTradeAgent.js';
+import {
+  executePaperTradeForUser,
+  getOrCreatePaperPortfolio,
+  PaperTradeValidationError,
+  resetPaperPortfolioForUser
+} from './db/paperPortfolioRepository.js';
 
 export interface AgentRunnerAppDeps {
   matchingEngine: MatchingEngine;
@@ -82,7 +89,7 @@ export function handleRepositoryError(res: Response, err: unknown, fallbackMsg: 
     res.status(503).json({ error: 'Database storage is temporarily unavailable. Please retry.' });
     return;
   }
-  if (err instanceof ValidationError) {
+  if (err instanceof ValidationError || err instanceof PaperTradeValidationError) {
     res.status(400).json({ error: err.message });
     return;
   }
@@ -326,6 +333,214 @@ export function createAgentRunnerApp(deps: AgentRunnerAppDeps): Express {
     }
   });
 
+  // --- Paper Trading Portfolio ($100,000 USD starting balance) & Gemma AI Trade Agent ---
+  app.get('/api/paper/portfolio', requireFirebaseAuth, async (req, res) => {
+    try {
+      const portfolio = await getOrCreatePaperPortfolio(req.auth!.uid);
+      res.json({ portfolio });
+    } catch (err) {
+      handleRepositoryError(res, err, 'Failed to load paper trading portfolio');
+    }
+  });
+
+  app.post('/api/paper/trade', requireFirebaseAuth, async (req, res) => {
+    try {
+      const uid = req.auth!.uid;
+      const { symbol, side, orderType, quantity, price, source, aiModel, reasoning } = req.body || {};
+      const resolvedSymbol = typeof symbol === 'string' && symbol.trim() ? symbol.trim() : 'ETH/USDC';
+      const resolvedSide = side === 'SELL' ? 'SELL' : 'BUY';
+
+      const { portfolio, trade } = await executePaperTradeForUser(uid, {
+        symbol: resolvedSymbol,
+        side: resolvedSide,
+        orderType: orderType === 'LIMIT' ? 'LIMIT' : 'MARKET',
+        quantity: Number(quantity),
+        price: Number(price),
+        source: source === 'AI_AGENT' || source === 'RULE_TRIGGER' ? source : 'MANUAL',
+        aiModel: typeof aiModel === 'string' ? aiModel : undefined,
+        reasoning: typeof reasoning === 'string' ? reasoning : undefined
+      });
+
+      eventListener.broadcastToUser(uid, 'PAPER_PORTFOLIO_UPDATED', portfolio);
+      await eventListener.pushEventForUser(uid, {
+        tradeId: trade.id,
+        timestamp: trade.timestamp,
+        status: 'EXECUTED',
+        asset: trade.symbol,
+        action: trade.side,
+        amount: trade.quantity,
+        price: trade.price,
+        reason: trade.reasoning || `Paper ${trade.side} (${trade.source})`
+      });
+
+      res.json({ success: true, portfolio, trade });
+    } catch (err) {
+      handleRepositoryError(res, err, 'Failed to execute paper trade');
+    }
+  });
+
+  app.post('/api/paper/close', requireFirebaseAuth, async (req, res) => {
+    try {
+      const uid = req.auth!.uid;
+      const { symbol, price } = req.body || {};
+      const resolvedSymbol = String(symbol || '').trim().toUpperCase().replace('_', '/');
+      if (!resolvedSymbol) {
+        return res.status(400).json({ error: 'symbol is required' });
+      }
+      const portfolioBefore = await getOrCreatePaperPortfolio(uid);
+      const pos = portfolioBefore.positions[resolvedSymbol];
+      if (!pos || Math.abs(pos.quantity) < 1e-8) {
+        return res.status(404).json({ error: `No open position for ${resolvedSymbol}` });
+      }
+
+      const closeSide: 'BUY' | 'SELL' = pos.quantity > 0 ? 'SELL' : 'BUY';
+      const closePrice = Number(price) > 0 ? Number(price) : pos.avgEntryPrice;
+      const { portfolio, trade } = await executePaperTradeForUser(uid, {
+        symbol: resolvedSymbol,
+        side: closeSide,
+        orderType: 'MARKET',
+        quantity: Math.abs(pos.quantity),
+        price: closePrice,
+        source: 'MANUAL',
+        reasoning: `Closed ${pos.quantity > 0 ? 'LONG' : 'SHORT'} position at $${closePrice}`
+      });
+
+      eventListener.broadcastToUser(uid, 'PAPER_PORTFOLIO_UPDATED', portfolio);
+      await eventListener.pushEventForUser(uid, {
+        tradeId: trade.id,
+        timestamp: trade.timestamp,
+        status: 'EXECUTED',
+        asset: trade.symbol,
+        action: trade.side,
+        amount: trade.quantity,
+        price: trade.price,
+        reason: trade.reasoning
+      });
+
+      res.json({ success: true, portfolio, trade });
+    } catch (err) {
+      handleRepositoryError(res, err, 'Failed to close paper position');
+    }
+  });
+
+  app.post('/api/paper/reset', requireFirebaseAuth, async (req, res) => {
+    try {
+      const uid = req.auth!.uid;
+      const portfolio = await resetPaperPortfolioForUser(uid);
+      eventListener.broadcastToUser(uid, 'PAPER_PORTFOLIO_UPDATED', portfolio);
+      res.json({ success: true, portfolio });
+    } catch (err) {
+      handleRepositoryError(res, err, 'Failed to reset paper portfolio');
+    }
+  });
+
+  app.post('/api/ai/paper-trade', requireFirebaseAuth, async (req, res) => {
+    try {
+      const uid = req.auth!.uid;
+      const { prompt, activeSymbol, marketPrices, forceExecute } = req.body || {};
+      if (typeof prompt !== 'string' || !prompt.trim()) {
+        return res.status(400).json({ error: 'Prompt instruction is required.' });
+      }
+
+      const portfolioBefore = await getOrCreatePaperPortfolio(uid);
+      const openSummary =
+        Object.values(portfolioBefore.positions)
+          .map(
+            (p) =>
+              `${p.symbol}: ${p.quantity > 0 ? 'LONG' : 'SHORT'} ${Math.abs(p.quantity)} @ $${p.avgEntryPrice}`
+          )
+          .join('; ') || 'None';
+
+      const safePrices: Record<string, number> =
+        marketPrices && typeof marketPrices === 'object'
+          ? (marketPrices as Record<string, number>)
+          : { 'ETH/USDC': priceFeed.getCurrentPrice() };
+
+      const intent = await interpretPaperTradeWithAi({
+        prompt,
+        activeSymbol: typeof activeSymbol === 'string' ? activeSymbol : 'ETH/USDC',
+        marketPrices: safePrices,
+        cashBalanceUsd: portfolioBefore.cashBalanceUsd,
+        openPositionsSummary: openSummary
+      });
+
+      const unit = intent.symbol.split('/')[0] || 'ETH';
+      const livePrice =
+        safePrices[intent.symbol] ||
+        safePrices[`${unit}_USDC`] ||
+        safePrices[unit] ||
+        intent.targetPrice;
+
+      if (intent.orderMode === 'MARKET' || forceExecute === true) {
+        const execPrice = livePrice > 0 ? livePrice : intent.targetPrice;
+        const { portfolio, trade } = await executePaperTradeForUser(uid, {
+          symbol: intent.symbol,
+          side: intent.action,
+          orderType: 'MARKET',
+          quantity: intent.quantity,
+          price: execPrice,
+          source: 'AI_AGENT',
+          aiModel: intent.modelUsed,
+          reasoning: intent.reasoning
+        });
+
+        eventListener.broadcastToUser(uid, 'PAPER_PORTFOLIO_UPDATED', portfolio);
+        await eventListener.pushEventForUser(uid, {
+          tradeId: trade.id,
+          timestamp: trade.timestamp,
+          status: 'EXECUTED',
+          asset: trade.symbol,
+          action: trade.side,
+          amount: trade.quantity,
+          price: trade.price,
+          reason: `${intent.modelUsed}: ${intent.reasoning}`
+        });
+
+        return res.json({
+          status: 'executed',
+          intent,
+          portfolio,
+          trade
+        });
+      }
+
+      // Conditional LIMIT trigger armed for live market watch
+      const armedConfig = await repos.upsertStrategy(uid, {
+        id: `ai-paper-${unit.toLowerCase()}`,
+        name: `${unit} ${intent.action} @ $${intent.targetPrice}`,
+        assetPair: intent.symbol,
+        action: intent.action,
+        tradeAmount: intent.quantity,
+        trigger: {
+          asset: intent.symbol,
+          type: intent.triggerType,
+          targetPrice: intent.targetPrice
+        },
+        spendingCap: {
+          maxPerTradeSpend: Math.max(intent.quantity * 2, 1),
+          maxTotalSpend: Math.max(intent.quantity * 10, 5),
+          currentTotalSpend: 0
+        },
+        approvalThreshold: {
+          thresholdAmount: Math.max(intent.quantity * 5, 2)
+        },
+        active: true
+      });
+
+      ruleEngine.setUserConfig(uid, armedConfig);
+      eventListener.broadcastToUser(uid, 'CONFIG_UPDATED', armedConfig);
+
+      return res.json({
+        status: 'rule_armed',
+        intent,
+        config: armedConfig,
+        portfolio: portfolioBefore
+      });
+    } catch (err) {
+      handleRepositoryError(res, err, 'Failed to process AI paper trade');
+    }
+  });
+
   // Price Nudge & Reset (authenticated simulation controls)
   app.post('/api/price/nudge', requireFirebaseAuth, (req, res) => {
     const delta = Number(req.body.delta) || -20;
@@ -421,9 +636,10 @@ export function createAgentRunnerApp(deps: AgentRunnerAppDeps): Express {
     const uid = req.auth!.uid;
     let createdOrderId: string | null = null;
     try {
-      const { side, type, price, quantity } = req.body;
+      const { side, type, price, quantity, symbol } = req.body;
       const result = matchingEngine.createOrder({
         userId: uid,
+        symbol: typeof symbol === 'string' && symbol.trim() ? symbol.trim() : undefined,
         side,
         type: type || 'LIMIT',
         price: price ? Number(price) : undefined,

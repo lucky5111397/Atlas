@@ -1,12 +1,21 @@
 'use client';
 
-import React, { useEffect, useRef, useState } from 'react';
-import { AlertTriangle, Check, CheckCircle2, Copy, Shield, ShieldAlert, TrendingDown, TrendingUp } from 'lucide-react';
-import type { AgentConfig } from '../../../shared/types/agentConfig';
-import type { PlaceOrderParams } from '../../hooks/useOrderBook';
-import { formatAssetPrice } from '../../lib/cryptoAssets';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Bot, Sparkles, Zap } from 'lucide-react';
+import type { AgentConfig, TriggerType } from '../../../shared/types/agentConfig';
+import type { WatchlistPairQuote } from '../../hooks/useProTerminalFeeds';
+import type { AiPaperTradeResult, PaperPortfolioState } from '../../hooks/usePaperPortfolio';
+import { BACKEND_HTTP_URL } from '../../lib/contractAddress';
+import { authFetch } from '../../lib/authFetch';
+import {
+  CRYPTO_ASSETS,
+  findCryptoAsset,
+  formatAssetPrice,
+  type CryptoAsset
+} from '../../lib/cryptoAssets';
+import { parseNaturalLanguageStrategy } from '../../lib/strategyParser';
 
-type DockMode = 'manual' | 'strategy' | 'simulation' | 'guardrails';
+type DockMode = 'manual' | 'strategy';
 type OrderMode = 'LIMIT' | 'MARKET';
 
 interface ProTradeDockProps {
@@ -16,17 +25,30 @@ interface ProTradeDockProps {
   bestAsk: number;
   bestBid: number;
   externalPriceInput: string;
-  onPlaceOrder: (params: PlaceOrderParams) => Promise<{ success: boolean; error?: string }>;
-  isSubmitting: boolean;
+  watchlistQuotes: Record<string, WatchlistPairQuote>;
+  paperPortfolio: PaperPortfolioState;
+  isPaperBusy: boolean;
+  onExecutePaperTrade: (params: {
+    symbol: string;
+    side: 'BUY' | 'SELL';
+    orderType?: 'MARKET' | 'LIMIT';
+    quantity: number;
+    price: number;
+    source?: 'AI_AGENT' | 'MANUAL' | 'RULE_TRIGGER';
+    aiModel?: string;
+    reasoning?: string;
+  }) => Promise<{ success: boolean; error?: string }>;
+  onRunAiPaperAgent: (params: {
+    prompt: string;
+    activeSymbol: string;
+    marketPrices: Record<string, number>;
+    forceExecute?: boolean;
+  }) => Promise<AiPaperTradeResult>;
   agentConfig: AgentConfig | null;
-  currentTotalSpend: number;
-  maxTotalCap: number;
-  capPercentage: number;
-  vaultAddress: string;
+  onSelectAsset: (asset: CryptoAsset) => void;
   onOpenRulesModal: () => void;
   onOrderSuccess: () => void;
-  onNudgePrice: (delta: number) => Promise<boolean>;
-  onSimulateTrade: (params: { amount: number; price: number; status?: string; reason?: string }) => Promise<boolean>;
+  onStrategySaved: () => void;
   onToast: (text: string, type: 'success' | 'warn' | 'error' | 'info') => void;
 }
 
@@ -37,23 +59,22 @@ export const ProTradeDock: React.FC<ProTradeDockProps> = ({
   bestAsk,
   bestBid,
   externalPriceInput,
-  onPlaceOrder,
-  isSubmitting,
+  watchlistQuotes,
+  paperPortfolio,
+  isPaperBusy,
+  onExecutePaperTrade,
+  onRunAiPaperAgent,
   agentConfig,
-  currentTotalSpend,
-  maxTotalCap,
-  capPercentage,
-  vaultAddress,
+  onSelectAsset,
   onOpenRulesModal,
   onOrderSuccess,
-  onNudgePrice,
-  onSimulateTrade,
+  onStrategySaved,
   onToast
 }) => {
   const [dockMode, setDockMode] = useState<DockMode>('manual');
   const [orderType, setOrderType] = useState<OrderMode>('LIMIT');
-  const [copiedVault, setCopiedVault] = useState(false);
 
+  // Spot paper order state
   const [buyPrice, setBuyPrice] = useState('');
   const [buyQty, setBuyQty] = useState('0.40');
   const [buyTpSl, setBuyTpSl] = useState(true);
@@ -63,6 +84,46 @@ export const ProTradeDock: React.FC<ProTradeDockProps> = ({
   const [sellTpSl, setSellTpSl] = useState(true);
 
   const userEditedPriceRef = useRef<boolean>(false);
+
+  // AI Strategy & Gemma Agent state
+  const [agentPrompt, setAgentPrompt] = useState('');
+  const [isSavingStrategy, setIsSavingStrategy] = useState(false);
+  const [agentStatusNote, setAgentStatusNote] = useState<string | null>(null);
+  const [agentModelBadge, setAgentModelBadge] = useState<string>('Gemma-4-31B-IT');
+  const strategyEditedRef = useRef(false);
+
+  const activeTerminalAsset = useMemo(
+    () => findCryptoAsset(selectedBpSymbol),
+    [selectedBpSymbol]
+  );
+
+  const [strategyDraft, setStrategyDraft] = useState<AgentConfig>(() => ({
+    id: agentConfig?.id || `strategy-${Date.now()}`,
+    name: agentConfig?.name || `${assetUnit} AI Paper Rule`,
+    assetPair: agentConfig?.assetPair || `${assetUnit}/USDC`,
+    trigger: agentConfig?.trigger || {
+      asset: `${assetUnit}/USDC`,
+      type: 'PRICE_BELOW',
+      targetPrice: Number((lastPrice * 0.98).toFixed(2))
+    },
+    spendingCap: agentConfig?.spendingCap || {
+      maxTotalSpend: 5.0,
+      maxPerTradeSpend: 1.5,
+      currentTotalSpend: 0
+    },
+    approvalThreshold: agentConfig?.approvalThreshold || {
+      thresholdAmount: 0.5
+    },
+    action: agentConfig?.action || 'BUY',
+    tradeAmount: agentConfig?.tradeAmount || 1,
+    active: agentConfig?.active ?? true,
+    vaultAddress: agentConfig?.vaultAddress ?? ''
+  }));
+
+  useEffect(() => {
+    if (!agentConfig || strategyEditedRef.current) return;
+    setStrategyDraft(agentConfig);
+  }, [agentConfig]);
 
   useEffect(() => {
     userEditedPriceRef.current = false;
@@ -90,9 +151,6 @@ export const ProTradeDock: React.FC<ProTradeDockProps> = ({
     }
   }, [externalPriceInput]);
 
-  const approvalThreshold = agentConfig?.approvalThreshold?.thresholdAmount ?? 0.5;
-  const escrowRemaining = Math.max(0, maxTotalCap - currentTotalSpend);
-
   const effectiveBuyPrice =
     orderType === 'LIMIT' ? parseFloat(buyPrice) || lastPrice : bestAsk || lastPrice;
   const effectiveSellPrice =
@@ -101,6 +159,28 @@ export const ProTradeDock: React.FC<ProTradeDockProps> = ({
   const buyVal = effectiveBuyPrice * (parseFloat(buyQty) || 0);
   const sellVal = effectiveSellPrice * (parseFloat(sellQty) || 0);
 
+  const livePriceMap = useMemo(() => {
+    const map: Record<string, number> = {};
+    for (const a of CRYPTO_ASSETS) {
+      const quote = watchlistQuotes[a.bpSymbol];
+      const p =
+        a.bpSymbol === selectedBpSymbol && lastPrice > 0
+          ? lastPrice
+          : quote?.lastPrice || a.defaultPrice;
+      map[a.bpSymbol] = p;
+      map[`${a.unit}/USDC`] = p;
+      map[a.unit] = p;
+    }
+    return map;
+  }, [watchlistQuotes, selectedBpSymbol, lastPrice]);
+
+  const strategyAsset = useMemo(
+    () => findCryptoAsset(strategyDraft.assetPair || selectedBpSymbol),
+    [strategyDraft.assetPair, selectedBpSymbol]
+  );
+  const strategyLivePrice =
+    livePriceMap[strategyAsset.bpSymbol] || strategyAsset.defaultPrice;
+
   const handleSideSubmit = async (side: 'BUY' | 'SELL') => {
     const qty = parseFloat(side === 'BUY' ? buyQty : sellQty);
     const price = side === 'BUY' ? effectiveBuyPrice : effectiveSellPrice;
@@ -108,46 +188,223 @@ export const ProTradeDock: React.FC<ProTradeDockProps> = ({
       onToast(`Enter a valid ${assetUnit} quantity`, 'error');
       return;
     }
+    if (!price || price <= 0) {
+      onToast('Waiting for live market price...', 'warn');
+      return;
+    }
 
-    const res = await onPlaceOrder({
+    const res = await onExecutePaperTrade({
+      symbol: `${assetUnit}/USDC`,
       side,
-      type: orderType,
-      price: orderType === 'LIMIT' ? price : undefined,
-      quantity: qty
+      orderType,
+      quantity: qty,
+      price,
+      source: 'MANUAL',
+      reasoning: `Manual Spot ${orderType} ${side} ${qty} ${assetUnit}`
     });
 
     if (res.success) {
       onOrderSuccess();
-      onToast(`${side} ${qty} ${assetUnit} submitted to matching engine`, 'success');
+      onToast(
+        `Paper ${side}: ${qty} ${assetUnit} @ $${formatAssetPrice(price, true)} ($${(
+          qty * price
+        ).toFixed(2)})`,
+        'success'
+      );
     } else {
-      onToast(res.error || 'Failed to place order', 'error');
+      onToast(res.error || 'Failed to place paper order', 'error');
+    }
+  };
+
+  const handleExecuteAiAgent = async (customText?: string, forceExecute = false) => {
+    const promptText = (customText ?? agentPrompt).trim();
+    if (!promptText) {
+      onToast('Specify an instruction like "Buy 10 SOL at $71"', 'warn');
+      return;
+    }
+
+    strategyEditedRef.current = true;
+    const result = await onRunAiPaperAgent({
+      prompt: promptText,
+      activeSymbol: `${activeTerminalAsset.unit}/USDC`,
+      marketPrices: livePriceMap,
+      forceExecute
+    });
+
+    if (result.status === 'error' || !result.intent) {
+      onToast(result.error || 'AI trade execution failed', 'error');
+      return;
+    }
+
+    const { intent } = result;
+    const matchedAsset = findCryptoAsset(intent.symbol);
+    setAgentModelBadge(intent.modelUsed || 'Gemma-4-31B-IT');
+    setAgentStatusNote(intent.reasoning);
+
+    setStrategyDraft((prev) => ({
+      ...prev,
+      name: `${matchedAsset.unit} AI ${intent.action} @ $${intent.targetPrice}`,
+      assetPair: intent.symbol,
+      action: intent.action,
+      tradeAmount: intent.quantity,
+      trigger: {
+        asset: intent.symbol,
+        type: intent.triggerType,
+        targetPrice: intent.targetPrice
+      },
+      active: result.status === 'rule_armed'
+    }));
+
+    if (matchedAsset.bpSymbol !== selectedBpSymbol) {
+      onSelectAsset(matchedAsset);
+    }
+
+    if (result.status === 'executed' && result.trade) {
+      onOrderSuccess();
+      onToast(
+        `AI Executed: ${result.trade.side} ${result.trade.quantity} ${result.trade.unit} @ $${formatAssetPrice(
+          result.trade.price,
+          true
+        )} ($${result.trade.notionalUsd.toFixed(2)})`,
+        'success'
+      );
+    } else {
+      onStrategySaved();
+      onToast(
+        `AI Rule Armed: ${intent.action} ${intent.quantity} ${matchedAsset.unit} when ${
+          intent.triggerType === 'PRICE_BELOW' ? '<=' : '>='
+        } $${intent.targetPrice}`,
+        'info'
+      );
+    }
+  };
+
+  const handleDraftOnly = () => {
+    const promptText = agentPrompt.trim();
+    if (!promptText) {
+      onToast('Enter text for the agent first', 'warn');
+      return;
+    }
+    strategyEditedRef.current = true;
+    const parsed = parseNaturalLanguageStrategy(
+      promptText,
+      strategyAsset || activeTerminalAsset,
+      livePriceMap,
+      strategyDraft
+    );
+    setStrategyDraft(parsed.config);
+    setAgentStatusNote(`Drafted locally: ${parsed.summary}`);
+    if (parsed.explicitTokenFound && parsed.asset.bpSymbol !== selectedBpSymbol) {
+      onSelectAsset(parsed.asset);
+    }
+  };
+
+  const handleExecuteFormNow = async () => {
+    const qty = Number(strategyDraft.tradeAmount);
+    if (!qty || qty <= 0) {
+      onToast(`Enter a valid ${strategyAsset.unit} order size`, 'error');
+      return;
+    }
+    const res = await onExecutePaperTrade({
+      symbol: `${strategyAsset.unit}/USDC`,
+      side: strategyDraft.action,
+      orderType: 'MARKET',
+      quantity: qty,
+      price: strategyLivePrice,
+      source: 'AI_AGENT',
+      aiModel: agentModelBadge,
+      reasoning:
+        agentStatusNote ||
+        `Paper ${strategyDraft.action} ${qty} ${strategyAsset.unit} from AI Strategy dock`
+    });
+    if (res.success) {
+      onOrderSuccess();
+      onToast(
+        `Paper ${strategyDraft.action}: ${qty} ${strategyAsset.unit} @ $${formatAssetPrice(
+          strategyLivePrice,
+          true
+        )}`,
+        'success'
+      );
+    } else {
+      onToast(res.error || 'Failed to execute paper order', 'error');
+    }
+  };
+
+  const persistAutoRule = async (active: boolean) => {
+    if (!strategyDraft.trigger.targetPrice || strategyDraft.trigger.targetPrice <= 0) {
+      onToast('Enter a valid target trigger price', 'error');
+      return;
+    }
+    if (!strategyDraft.tradeAmount || strategyDraft.tradeAmount <= 0) {
+      onToast('Enter a valid trade amount', 'error');
+      return;
+    }
+
+    setIsSavingStrategy(true);
+    const pair = `${strategyAsset.unit}/USDC`;
+    const payload: AgentConfig = {
+      ...strategyDraft,
+      assetPair: pair,
+      trigger: { ...strategyDraft.trigger, asset: pair },
+      active
+    };
+
+    try {
+      const res = await authFetch(`${BACKEND_HTTP_URL}/api/config`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        onToast(json.error || 'Failed to save rule', 'error');
+        return;
+      }
+      if (json.config) {
+        strategyEditedRef.current = false;
+        setStrategyDraft(json.config);
+      }
+      onStrategySaved();
+      if (active && strategyAsset.bpSymbol !== selectedBpSymbol) {
+        onSelectAsset(strategyAsset);
+      }
+      onToast(
+        active
+          ? `Auto-Rule Armed: ${payload.action} ${payload.tradeAmount} ${strategyAsset.unit} @ $${payload.trigger.targetPrice}`
+          : 'Auto-Rule deactivated',
+        active ? 'success' : 'warn'
+      );
+    } catch {
+      onToast('Unable to reach backend to save rule', 'error');
+    } finally {
+      setIsSavingStrategy(false);
     }
   };
 
   return (
-    <div className="flex-[42] min-h-[250px] lg:min-h-0 bg-white rounded-[8px] border border-[#EAECEF] flex flex-col overflow-hidden">
-      {/* Top Spot / Strategy / Simulation / Guardrails Tab Bar */}
+    <div className="flex-[42] min-h-[265px] lg:min-h-0 bg-white rounded-[8px] border border-[#EAECEF] flex flex-col overflow-hidden">
+      {/* Top Spot / AI Strategy Tab Bar */}
       <div className="h-[38px] px-3 border-b border-[#F0F1F2] bg-white flex items-center justify-between gap-2 shrink-0">
         <div className="flex items-center h-full gap-5">
           {(
             [
-              { id: 'manual', label: 'Spot' },
-              { id: 'strategy', label: 'AI Strategy' },
-              { id: 'simulation', label: 'Simulation' },
-              { id: 'guardrails', label: 'Guardrails' }
+              { id: 'manual', label: 'Spot (Paper)' },
+              { id: 'strategy', label: 'AI Strategy' }
             ] as const
           ).map((tab) => (
             <button
               key={tab.id}
               type="button"
               onClick={() => setDockMode(tab.id)}
-              className={`relative h-full flex items-center font-medium text-[12px] transition ${
+              className={`relative h-full flex items-center gap-1.5 font-medium text-[12px] transition ${
                 dockMode === tab.id
                   ? 'text-[#1E2329] font-semibold'
                   : 'text-[#707A8A] hover:text-[#1E2329]'
               }`}
             >
-              {tab.label}
+              {tab.id === 'strategy' && <Bot className="w-3.5 h-3.5 text-[#F0B90B]" />}
+              <span>{tab.label}</span>
               {dockMode === tab.id && (
                 <span className="absolute bottom-0 inset-x-0 h-[2px] bg-[#F0B90B] rounded-full" />
               )}
@@ -155,11 +412,16 @@ export const ProTradeDock: React.FC<ProTradeDockProps> = ({
           ))}
         </div>
 
-        <div className="hidden md:flex items-center gap-2 text-[10.5px] font-mono text-[#707A8A]">
+        <div className="hidden md:flex items-center gap-2 text-[10.5px] font-mono text-[#707A8A] tabular-nums">
           <span className="px-1.5 py-0.5 rounded bg-[#E6F9F1] text-[#03A66D] font-medium">
-            Cap-Checked: &lt; {approvalThreshold} ETH
+            {agentModelBadge}
           </span>
-          <span>Fee: 0.05% / 0.08%</span>
+          <span>
+            Cash:{' '}
+            <strong className="text-[#1E2329]">
+              ${paperPortfolio.cashBalanceUsd.toLocaleString(undefined, { maximumFractionDigits: 2 })}
+            </strong>
+          </span>
         </div>
       </div>
 
@@ -197,18 +459,14 @@ export const ProTradeDock: React.FC<ProTradeDockProps> = ({
               >
                 Stop Limit ↗
               </button>
-              <button
-                type="button"
-                onClick={() => setDockMode('guardrails')}
-                className="text-[#707A8A] hover:text-[#1E2329] transition hidden sm:inline"
-              >
-                Escrow Guard
-              </button>
             </div>
 
             <div className="text-[10.5px] font-mono text-[#707A8A] flex items-center gap-2 tabular-nums">
               <span>
-                Avbl <strong className="text-[#1E2329] font-semibold">{escrowRemaining.toFixed(2)} ETH</strong>
+                Avbl{' '}
+                <strong className="text-[#1E2329] font-semibold">
+                  ${paperPortfolio.cashBalanceUsd.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                </strong>
               </span>
               <span className="text-[#EAECEF]">|</span>
               <span>
@@ -268,8 +526,7 @@ export const ProTradeDock: React.FC<ProTradeDockProps> = ({
               </div>
 
               <div className="grid grid-cols-4 gap-1.5 font-mono text-[10px]">
-                {['0.10', '0.40', '0.50', '1.0'].map((val) => {
-                  const exceeds = parseFloat(val) > approvalThreshold;
+                {['0.10', '0.40', '1.0', '5.0'].map((val) => {
                   const active = buyQty === val;
                   return (
                     <button
@@ -282,7 +539,7 @@ export const ProTradeDock: React.FC<ProTradeDockProps> = ({
                           : 'bg-[#F5F5F5] hover:bg-[#EAECEF] text-[#474D57] border-transparent'
                       }`}
                     >
-                      {val} {exceeds ? '🔒' : assetUnit}
+                      {val} {assetUnit}
                     </button>
                   );
                 })}
@@ -296,20 +553,20 @@ export const ProTradeDock: React.FC<ProTradeDockProps> = ({
                     onChange={(e) => setBuyTpSl(e.target.checked)}
                     className="rounded border-[#EAECEF] text-[#1E2329] focus:ring-0 w-3 h-3"
                   />
-                  <span>TP/SL Guardrails</span>
+                  <span>TP/SL</span>
                 </label>
                 <span className="text-[10.5px] font-mono text-[#707A8A] tabular-nums">
-                  Total <strong className="text-[#1E2329] font-semibold">${buyVal.toFixed(2)}</strong>
+                  Deduct <strong className="text-[#1E2329] font-semibold">${buyVal.toFixed(2)}</strong>
                 </span>
               </div>
 
               <button
                 type="button"
-                disabled={isSubmitting}
+                disabled={isPaperBusy}
                 onClick={() => void handleSideSubmit('BUY')}
                 className="w-full h-[34px] bg-[#0ECB81] hover:bg-[#0BB574] text-white font-semibold text-[12.5px] rounded-[6px] transition-colors disabled:opacity-50"
               >
-                {isSubmitting ? 'Submitting...' : `Buy ${assetUnit}`}
+                {isPaperBusy ? 'Executing...' : `Buy ${assetUnit} (Paper)`}
               </button>
             </div>
 
@@ -362,8 +619,7 @@ export const ProTradeDock: React.FC<ProTradeDockProps> = ({
               </div>
 
               <div className="grid grid-cols-4 gap-1.5 font-mono text-[10px]">
-                {['0.10', '0.40', '0.50', '1.0'].map((val) => {
-                  const exceeds = parseFloat(val) > approvalThreshold;
+                {['0.10', '0.40', '1.0', '5.0'].map((val) => {
                   const active = sellQty === val;
                   return (
                     <button
@@ -376,7 +632,7 @@ export const ProTradeDock: React.FC<ProTradeDockProps> = ({
                           : 'bg-[#F5F5F5] hover:bg-[#EAECEF] text-[#474D57] border-transparent'
                       }`}
                     >
-                      {val} {exceeds ? '🔒' : assetUnit}
+                      {val} {assetUnit}
                     </button>
                   );
                 })}
@@ -390,154 +646,306 @@ export const ProTradeDock: React.FC<ProTradeDockProps> = ({
                     onChange={(e) => setSellTpSl(e.target.checked)}
                     className="rounded border-[#EAECEF] text-[#1E2329] focus:ring-0 w-3 h-3"
                   />
-                  <span>TP/SL Guardrails</span>
+                  <span>TP/SL</span>
                 </label>
                 <span className="text-[10.5px] font-mono text-[#707A8A] tabular-nums">
-                  Total <strong className="text-[#1E2329] font-semibold">${sellVal.toFixed(2)}</strong>
+                  Value <strong className="text-[#1E2329] font-semibold">${sellVal.toFixed(2)}</strong>
                 </span>
               </div>
 
               <button
                 type="button"
-                disabled={isSubmitting}
+                disabled={isPaperBusy}
                 onClick={() => void handleSideSubmit('SELL')}
                 className="w-full h-[34px] bg-[#F6465D] hover:bg-[#E03B52] text-white font-semibold text-[12.5px] rounded-[6px] transition-colors disabled:opacity-50"
               >
-                {isSubmitting ? 'Submitting...' : `Sell ${assetUnit}`}
+                {isPaperBusy ? 'Executing...' : `Sell ${assetUnit} (Paper)`}
               </button>
             </div>
           </div>
         </>
-      ) : dockMode === 'strategy' ? (
-        <div className="flex-1 min-h-0 p-4 flex flex-col justify-between font-mono text-xs overflow-y-auto">
-          <div className="flex items-start justify-between gap-4">
-            <div className="space-y-1">
-              <div className="text-[10px] uppercase text-[#707A8A]">ACTIVE NO-CODE POLICY</div>
-              <div className="font-sans text-base font-bold text-[#1E2329]">
-                {agentConfig?.name || 'ETH Momentum Guard'}
-              </div>
-              <p className="text-[11px] text-[#707A8A]">
-                Trigger {agentConfig?.assetPair || 'ETH/USDC'}{' '}
-                {agentConfig?.trigger?.type === 'PRICE_BELOW' ? '<=' : '>='} $
-                {agentConfig?.trigger?.targetPrice ?? 3030} USDC • Single Max Cap{' '}
-                {agentConfig?.spendingCap?.maxPerTradeSpend ?? 1.5} ETH
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={onOpenRulesModal}
-              className="px-4 py-2 rounded-[6px] bg-[#1E2329] text-white font-sans font-semibold text-xs shrink-0"
-            >
-              Open Rule Builder ↗
-            </button>
-          </div>
-        </div>
-      ) : dockMode === 'simulation' ? (
-        <div className="flex-1 min-h-0 p-4 flex flex-col justify-center gap-3 font-mono overflow-y-auto">
-          <div className="text-[11px] text-[#707A8A] flex items-center justify-between">
-            <span>Test guardrail triggers &amp; order sizing directly against MongoDB / EVM rules:</span>
-            <span className="text-[#0ECB81] font-semibold">Ref: ${formatAssetPrice(lastPrice, true)}</span>
-          </div>
-          <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
-            <button
-              type="button"
-              onClick={async () => {
-                const ok = await onNudgePrice(-25);
-                onToast(ok ? 'Price nudged -$25.00' : 'Failed to nudge price', ok ? 'info' : 'error');
-              }}
-              className="py-2 px-3 rounded-[6px] bg-[#FAFAFA] hover:bg-[#F5F5F5] border border-[#EAECEF] text-[#0ECB81] text-[11px] font-semibold flex items-center justify-center gap-1"
-            >
-              <TrendingDown className="w-3.5 h-3.5" /> Drop -$25
-            </button>
-            <button
-              type="button"
-              onClick={async () => {
-                const ok = await onNudgePrice(+25);
-                onToast(ok ? 'Price nudged +$25.00' : 'Failed to nudge price', ok ? 'info' : 'error');
-              }}
-              className="py-2 px-3 rounded-[6px] bg-[#FAFAFA] hover:bg-[#F5F5F5] border border-[#EAECEF] text-[#F6465D] text-[11px] font-semibold flex items-center justify-center gap-1"
-            >
-              <TrendingUp className="w-3.5 h-3.5" /> Raise +$25
-            </button>
-            <button
-              type="button"
-              onClick={async () => {
-                const ok = await onSimulateTrade({ amount: 0.4, price: lastPrice, status: 'EXECUTED' });
-                onToast(ok ? '0.4 ETH Safe order executed' : 'Failed to simulate', ok ? 'success' : 'error');
-              }}
-              className="py-2 px-3 rounded-[6px] bg-[#E6F9F1] hover:bg-[#D1F4E5] border border-[#0ECB81]/30 text-[#03A66D] text-[11px] font-semibold flex items-center justify-center gap-1"
-            >
-              <CheckCircle2 className="w-3.5 h-3.5" /> 0.4 ETH Safe
-            </button>
-            <button
-              type="button"
-              onClick={async () => {
-                const ok = await onSimulateTrade({ amount: 0.8, price: lastPrice, status: 'PENDING_APPROVAL' });
-                onToast(ok ? '0.8 ETH queued for human approval' : 'Failed to simulate', ok ? 'warn' : 'error');
-              }}
-              className="py-2 px-3 rounded-[6px] bg-[#FFF7ED] hover:bg-orange-100 border border-orange-200 text-[#C2410C] text-[11px] font-semibold flex items-center justify-center gap-1"
-            >
-              <AlertTriangle className="w-3.5 h-3.5" /> 0.8 ETH Gated
-            </button>
-            <button
-              type="button"
-              onClick={async () => {
-                const ok = await onSimulateTrade({
-                  amount: 3.5,
-                  price: lastPrice,
-                  status: 'REJECTED',
-                  reason: 'Hard Cap Exceeded (MaxOrderSizeCap)'
-                });
-                onToast(ok ? '3.5 ETH Blocked by EVM ceiling' : 'Failed to simulate', 'error');
-              }}
-              className="py-2 px-3 rounded-[6px] bg-[#FDECEF] hover:bg-rose-100 border border-[#F6465D]/30 text-[#F6465D] text-[11px] font-semibold flex items-center justify-center gap-1"
-            >
-              <ShieldAlert className="w-3.5 h-3.5" /> 3.5 ETH Block
-            </button>
-          </div>
-        </div>
       ) : (
-        <div className="flex-1 min-h-0 p-4 grid grid-cols-1 sm:grid-cols-3 gap-3 font-mono text-xs overflow-y-auto">
-          <div className="p-3 rounded-[6px] bg-[#FAFAFA] border border-[#EAECEF] space-y-1.5">
-            <div className="flex justify-between text-[#707A8A] text-[10px]">
-              <span>TOTAL ESCROW CAP</span>
-              <span className="text-[#0ECB81] font-bold">{capPercentage}%</span>
-            </div>
-            <div className="font-bold text-sm text-[#1E2329]">
-              {currentTotalSpend.toFixed(2)} / {maxTotalCap.toFixed(1)} ETH
-            </div>
-            <div className="w-full h-1.5 rounded-full bg-[#EAECEF] overflow-hidden">
-              <div className="h-full bg-[#0ECB81]" style={{ width: `${capPercentage}%` }} />
+        /* AI Strategy Agent + Paper Trade Executor */
+        <div className="flex-1 min-h-0 px-3.5 py-2 flex flex-col justify-between gap-2 overflow-y-auto">
+          {/* 1. Natural Language Gemma Agent Bar */}
+          <div className="space-y-1.5">
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                void handleExecuteAiAgent();
+              }}
+              className="flex items-center gap-1.5"
+            >
+              <div className="flex-1 flex items-center bg-[#F5F5F5] border border-transparent focus-within:border-[#1E2329] focus-within:bg-white rounded-[6px] px-2.5 h-[32px] transition">
+                <Sparkles className="w-3.5 h-3.5 text-[#F0B90B] mr-2 shrink-0" />
+                <input
+                  type="text"
+                  value={agentPrompt}
+                  onChange={(e) => setAgentPrompt(e.target.value)}
+                  placeholder='Instruct AI agent: e.g. "Buy 10 SOL" or "Buy SOL at $71" or "Sell 0.5 ETH"'
+                  className="w-full bg-transparent text-[11.5px] text-[#1E2329] placeholder-[#929AA5] focus:outline-none border-none p-0"
+                />
+              </div>
+              <button
+                type="button"
+                disabled={isPaperBusy}
+                onClick={handleDraftOnly}
+                className="h-[32px] px-2.5 rounded-[6px] bg-[#F5F5F5] hover:bg-[#EAECEF] text-[#1E2329] text-[11px] font-medium shrink-0 disabled:opacity-50"
+              >
+                Draft
+              </button>
+              <button
+                type="submit"
+                disabled={isPaperBusy}
+                className="h-[32px] px-3 rounded-[6px] bg-[#1E2329] hover:bg-black text-white text-[11px] font-semibold inline-flex items-center gap-1 shrink-0 disabled:opacity-50"
+              >
+                <Zap className="w-3 h-3 text-[#F0B90B]" />
+                <span>{isPaperBusy ? 'Running AI...' : 'Trade with AI'}</span>
+              </button>
+            </form>
+
+            <div className="flex flex-wrap items-center justify-between gap-1.5 text-[10px]">
+              <div className="flex flex-wrap items-center gap-1">
+                <span className="text-[#707A8A]">Quick AI:</span>
+                {[
+                  'Buy 10 SOL',
+                  'Buy SOL at $71',
+                  'Buy $2500 of ETH',
+                  'Sell 0.05 BTC'
+                ].map((sample) => (
+                  <button
+                    key={sample}
+                    type="button"
+                    disabled={isPaperBusy}
+                    onClick={() => {
+                      setAgentPrompt(sample);
+                      void handleExecuteAiAgent(sample);
+                    }}
+                    className="px-2 py-0.5 rounded bg-[#F5F5F5] hover:bg-[#EAECEF] text-[#1E2329] font-mono transition"
+                  >
+                    {sample}
+                  </button>
+                ))}
+              </div>
+              {agentStatusNote && (
+                <span className="text-[#03A66D] font-mono truncate max-w-[320px]" title={agentStatusNote}>
+                  {agentStatusNote}
+                </span>
+              )}
             </div>
           </div>
 
-          <div className="p-3 rounded-[6px] bg-[#FAFAFA] border border-[#EAECEF] space-y-1.5">
-            <div className="flex justify-between text-[#707A8A] text-[10px]">
-              <span>APPROVAL GATE</span>
-              <Shield className="w-3.5 h-3.5 text-[#0ECB81]" />
-            </div>
-            <div className="font-bold text-sm text-[#1E2329]">&gt; {approvalThreshold} ETH</div>
-            <div className="text-[10px] text-[#707A8A]">Requires cryptographic signature</div>
-          </div>
-
-          <div className="p-3 rounded-[6px] bg-[#FAFAFA] border border-[#EAECEF] space-y-1.5">
-            <div className="flex justify-between text-[#707A8A] text-[10px]">
-              <span>ESCROW VAULT</span>
+          {/* 2. Strategy Controls: Buy/Sell + Token + Condition + Target Price */}
+          <div className="grid grid-cols-2 sm:grid-cols-12 gap-2 items-center">
+            <div className="col-span-1 sm:col-span-3 flex bg-[#F5F5F5] p-0.5 rounded-[6px] h-[32px]">
               <button
                 type="button"
                 onClick={() => {
-                  navigator.clipboard.writeText(vaultAddress);
-                  setCopiedVault(true);
-                  setTimeout(() => setCopiedVault(false), 1500);
+                  strategyEditedRef.current = true;
+                  setStrategyDraft((prev) => ({ ...prev, action: 'BUY' }));
                 }}
+                className={`flex-1 rounded-[5px] text-[11px] font-semibold transition ${
+                  strategyDraft.action === 'BUY'
+                    ? 'bg-[#0ECB81] text-white shadow-sm'
+                    : 'text-[#707A8A] hover:text-[#1E2329]'
+                }`}
               >
-                {copiedVault ? <Check className="w-3.5 h-3.5 text-[#0ECB81]" /> : <Copy className="w-3.5 h-3.5" />}
+                BUY
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  strategyEditedRef.current = true;
+                  setStrategyDraft((prev) => ({ ...prev, action: 'SELL' }));
+                }}
+                className={`flex-1 rounded-[5px] text-[11px] font-semibold transition ${
+                  strategyDraft.action === 'SELL'
+                    ? 'bg-[#F6465D] text-white shadow-sm'
+                    : 'text-[#707A8A] hover:text-[#1E2329]'
+                }`}
+              >
+                SELL
               </button>
             </div>
-            <div className="font-semibold truncate text-[#1E2329]">
-              {vaultAddress.slice(0, 10)}...{vaultAddress.slice(-6)}
+
+            <div className="col-span-1 sm:col-span-3 flex items-center bg-[#F5F5F5] rounded-[6px] px-2 h-[32px]">
+              <select
+                aria-label="Strategy token pair"
+                value={strategyAsset.bpSymbol}
+                onChange={(e) => {
+                  const chosen = findCryptoAsset(e.target.value);
+                  const pair = `${chosen.unit}/USDC`;
+                  const refPrice = livePriceMap[chosen.bpSymbol] || chosen.defaultPrice;
+                  strategyEditedRef.current = true;
+                  setStrategyDraft((prev) => ({
+                    ...prev,
+                    name: `${chosen.unit} ${prev.action} Rule`,
+                    assetPair: pair,
+                    trigger: {
+                      ...prev.trigger,
+                      asset: pair,
+                      targetPrice: Number(refPrice.toFixed(refPrice >= 1 ? 2 : 4))
+                    }
+                  }));
+                  onSelectAsset(chosen);
+                }}
+                className="w-full bg-transparent text-[11.5px] font-semibold text-[#1E2329] focus:outline-none cursor-pointer"
+              >
+                {CRYPTO_ASSETS.map((a) => (
+                  <option key={a.bpSymbol} value={a.bpSymbol}>
+                    {a.unit}/USDC
+                  </option>
+                ))}
+              </select>
             </div>
-            <div className="text-[10px] text-[#0ECB81]">Hard Caps Active</div>
+
+            <div className="col-span-1 sm:col-span-3 flex items-center bg-[#F5F5F5] rounded-[6px] px-2 h-[32px]">
+              <select
+                aria-label="Trigger condition"
+                value={strategyDraft.trigger.type}
+                onChange={(e) => {
+                  strategyEditedRef.current = true;
+                  const nextType = e.target.value as TriggerType;
+                  setStrategyDraft((prev) => ({
+                    ...prev,
+                    trigger: { ...prev.trigger, type: nextType }
+                  }));
+                }}
+                className="w-full bg-transparent text-[11px] font-medium text-[#1E2329] focus:outline-none cursor-pointer"
+              >
+                <option value="PRICE_BELOW">Price &lt;= (Drops to)</option>
+                <option value="PRICE_ABOVE">Price &gt;= (Rises to)</option>
+              </select>
+            </div>
+
+            <div className="col-span-1 sm:col-span-3 flex items-center bg-[#F5F5F5] border border-transparent focus-within:border-[#1E2329] focus-within:bg-white rounded-[6px] px-2 h-[32px]">
+              <span className="text-[10.5px] text-[#707A8A] mr-1">$</span>
+              <input
+                type="number"
+                step="any"
+                aria-label="Target trigger price"
+                value={strategyDraft.trigger.targetPrice || ''}
+                onChange={(e) => {
+                  strategyEditedRef.current = true;
+                  const targetPrice = parseFloat(e.target.value) || 0;
+                  setStrategyDraft((prev) => ({
+                    ...prev,
+                    trigger: { ...prev.trigger, targetPrice }
+                  }));
+                }}
+                className="w-full bg-transparent text-right font-mono text-[11.5px] font-semibold text-[#1E2329] focus:outline-none border-none p-0 tabular-nums"
+              />
+              <span className="text-[10px] font-mono text-[#707A8A] ml-1">USDC</span>
+            </div>
+          </div>
+
+          {/* 3. Order Size, Caps & Rule Name */}
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+            <label className="flex flex-col bg-[#FAFAFA] border border-[#EAECEF] rounded-[6px] px-2 py-1">
+              <span className="text-[9px] font-mono uppercase text-[#707A8A]">
+                Order ({strategyAsset.unit})
+              </span>
+              <input
+                type="number"
+                step="any"
+                value={strategyDraft.tradeAmount || ''}
+                onChange={(e) => {
+                  strategyEditedRef.current = true;
+                  const tradeAmount = parseFloat(e.target.value) || 0;
+                  setStrategyDraft((prev) => ({ ...prev, tradeAmount }));
+                }}
+                className="bg-transparent font-mono text-[11.5px] font-semibold text-[#1E2329] focus:outline-none p-0 border-none tabular-nums"
+              />
+            </label>
+
+            <label className="flex flex-col bg-[#FAFAFA] border border-[#EAECEF] rounded-[6px] px-2 py-1">
+              <span className="text-[9px] font-mono uppercase text-[#707A8A]">Est. Cost (USD)</span>
+              <span className="font-mono text-[11.5px] font-semibold text-[#1E2329] tabular-nums">
+                ${((strategyDraft.tradeAmount || 0) * strategyLivePrice).toFixed(2)}
+              </span>
+            </label>
+
+            <label className="flex flex-col bg-[#FAFAFA] border border-[#EAECEF] rounded-[6px] px-2 py-1">
+              <span className="text-[9px] font-mono uppercase text-[#707A8A]">Max Budget</span>
+              <input
+                type="number"
+                step="any"
+                value={strategyDraft.spendingCap.maxTotalSpend || ''}
+                onChange={(e) => {
+                  strategyEditedRef.current = true;
+                  const maxTotalSpend = parseFloat(e.target.value) || 0;
+                  setStrategyDraft((prev) => ({
+                    ...prev,
+                    spendingCap: { ...prev.spendingCap, maxTotalSpend }
+                  }));
+                }}
+                className="bg-transparent font-mono text-[11.5px] font-semibold text-[#1E2329] focus:outline-none p-0 border-none tabular-nums"
+              />
+            </label>
+
+            <label className="flex flex-col bg-[#FAFAFA] border border-[#EAECEF] rounded-[6px] px-2 py-1">
+              <span className="text-[9px] font-mono uppercase text-[#707A8A]">Rule Name</span>
+              <input
+                type="text"
+                value={strategyDraft.name}
+                onChange={(e) => {
+                  strategyEditedRef.current = true;
+                  setStrategyDraft((prev) => ({ ...prev, name: e.target.value }));
+                }}
+                className="bg-transparent font-sans text-[11px] font-medium text-[#1E2329] focus:outline-none p-0 border-none truncate"
+              />
+            </label>
+          </div>
+
+          {/* 4. Execute Now / Arm Auto-Rule / Deactivate */}
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+            <div className="flex items-center gap-2 text-[10.5px] font-mono text-[#707A8A] min-w-0">
+              <span
+                className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                  agentConfig?.active ? 'bg-[#0ECB81]' : 'bg-[#929AA5]'
+                }`}
+              />
+              <span className="truncate">
+                <strong className={strategyDraft.action === 'BUY' ? 'text-[#0ECB81]' : 'text-[#F6465D]'}>
+                  {strategyDraft.action}
+                </strong>{' '}
+                {strategyDraft.tradeAmount} {strategyAsset.unit} (Live: $
+                {formatAssetPrice(strategyLivePrice, true)})
+              </span>
+            </div>
+
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                disabled={isSavingStrategy}
+                onClick={() => void persistAutoRule(false)}
+                className="h-[30px] px-2 rounded-[6px] bg-[#FDECEF] hover:bg-rose-100 text-[#F6465D] text-[10.5px] font-semibold transition disabled:opacity-50"
+              >
+                Disarm
+              </button>
+              <button
+                type="button"
+                disabled={isSavingStrategy}
+                onClick={() => void persistAutoRule(true)}
+                className="h-[30px] px-2.5 rounded-[6px] bg-[#F5F5F5] hover:bg-[#EAECEF] text-[#1E2329] text-[10.5px] font-semibold transition disabled:opacity-50"
+              >
+                {isSavingStrategy ? '...' : `Arm @ $${strategyDraft.trigger.targetPrice}`}
+              </button>
+              <button
+                type="button"
+                disabled={isPaperBusy}
+                onClick={() => void handleExecuteFormNow()}
+                className={`h-[30px] px-3 rounded-[6px] text-white text-[10.5px] font-semibold transition disabled:opacity-50 ${
+                  strategyDraft.action === 'BUY'
+                    ? 'bg-[#0ECB81] hover:bg-[#0BB574]'
+                    : 'bg-[#F6465D] hover:bg-[#E03B52]'
+                }`}
+              >
+                {isPaperBusy
+                  ? 'Placing...'
+                  : `Execute ${strategyDraft.action} Now`}
+              </button>
+            </div>
           </div>
         </div>
       )}

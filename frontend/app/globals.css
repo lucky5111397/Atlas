@@ -317,6 +317,21 @@
   animation: spinReverseSlow 60s linear infinite;
 }
 
+@keyframes orbit {
+  0% {
+    transform: rotate(0deg) translateY(var(--orbit-radius, 140px)) rotate(0deg);
+  }
+  100% {
+    transform: rotate(360deg) translateY(var(--orbit-radius, 140px)) rotate(-360deg);
+  }
+}
+
+.animate-orbit {
+  animation-name: orbit;
+  animation-timing-function: linear;
+  animation-iteration-count: infinite;
+}
+
 .animate-pulse-glow {
   animation: pulseGlow 5s ease-in-out infinite;
 }

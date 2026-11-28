@@ -279,7 +279,11 @@ export const ProTerminalChart: React.FC<ProTerminalChartProps> = ({
     }
 
     const targetPrice = agentConfig?.trigger?.targetPrice;
+    const configPair = (agentConfig?.assetPair || 'ETH/USDC').replace('_', '/').toUpperCase();
+    const activePair = `${currentAsset.unit}/USDC`;
+    const isSamePair = configPair === activePair;
     const isTargetNearMarket =
+      isSamePair &&
       typeof targetPrice === 'number' &&
       targetPrice > 0 &&
       lastPrice > 0 &&
@@ -292,10 +296,10 @@ export const ProTerminalChart: React.FC<ProTerminalChartProps> = ({
         lineWidth: 1,
         lineStyle: 2,
         axisLabelVisible: true,
-        title: `Trigger ${agentConfig?.trigger?.type === 'PRICE_BELOW' ? '<=' : '>='}`
+        title: `${agentConfig?.action || 'BUY'} ${agentConfig?.trigger?.type === 'PRICE_BELOW' ? '<=' : '>='}`
       });
     }
-  }, [agentConfig, showTriggerLine, lastPrice, activeTab]);
+  }, [agentConfig, showTriggerLine, lastPrice, activeTab, currentAsset.unit]);
 
   useEffect(() => {
     if (activeTab !== 'chart') return;
@@ -467,7 +471,8 @@ export const ProTerminalChart: React.FC<ProTerminalChartProps> = ({
           </span>
           <span className="text-[#EAECEF] hidden xl:inline">|</span>
           <span className="text-[#F6465D] font-mono font-semibold hidden xl:inline whitespace-nowrap">
-            {triggerAssetUnit} {agentConfig?.trigger?.type === 'PRICE_BELOW' ? '<=' : '>='} $
+            {agentConfig?.action || 'BUY'} {triggerAssetUnit}{' '}
+            {agentConfig?.trigger?.type === 'PRICE_BELOW' ? '<=' : '>='} $
             {agentConfig?.trigger?.targetPrice ?? 3030}
           </span>
           <button
@@ -747,7 +752,7 @@ export const ProTerminalChart: React.FC<ProTerminalChartProps> = ({
               <div className="p-2.5 rounded-[6px] bg-[#FAFAFA] border border-[#EAECEF]">
                 <div className="text-[10px] text-[#707A8A]">APPROVAL GATE</div>
                 <div className="font-bold text-sm mt-1 text-[#1E2329]">
-                  &gt; {agentConfig?.approvalThreshold?.thresholdAmount ?? 0.5} ETH
+                  &gt; {agentConfig?.approvalThreshold?.thresholdAmount ?? 0.5} {triggerAssetUnit}
                 </div>
               </div>
             </div>

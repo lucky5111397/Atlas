@@ -13,7 +13,7 @@ const nextConfig = {
       { source: '/', headers: noStoreHeaders },
       { source: '/terminal', headers: noStoreHeaders },
       { source: '/dashboard', headers: noStoreHeaders },
-      { source: '/automation', headers: noStoreHeaders },
+      { source: '/mcp', headers: noStoreHeaders },
       { source: '/builder', headers: noStoreHeaders },
       { source: '/markets', headers: noStoreHeaders },
       { source: '/vault', headers: noStoreHeaders },

@@ -64,7 +64,7 @@ export class MatchingEngine extends EventEmitter {
     const order: Order = {
       id: orderId,
       userId: params.userId || 'trader-1',
-      symbol: this.symbol,
+      symbol: params.symbol || this.symbol,
       side,
       type,
       price,

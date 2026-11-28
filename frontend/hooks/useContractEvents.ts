@@ -108,6 +108,10 @@ export function useContractEvents(): ContractEventsState {
               setEvents(Array.isArray(msg.data) ? msg.data : []);
             } else if (msg.type === 'CONFIG_UPDATED') {
               setAgentConfig(msg.data);
+            } else if (msg.type === 'PAPER_PORTFOLIO_UPDATED' && typeof window !== 'undefined') {
+              window.dispatchEvent(
+                new CustomEvent('atlas:paper-portfolio-updated', { detail: msg.data })
+              );
             }
           } catch (err) {
             console.error('Error parsing WS message:', err);

@@ -5,7 +5,6 @@ import Link from 'next/link';
 import { AnimatePresence, motion } from 'framer-motion';
 import { Zap } from 'lucide-react';
 import { useContractEvents } from '../hooks/useContractEvents';
-import { useOrderBook } from '../hooks/useOrderBook';
 import { useWallet } from '../hooks/useWallet';
 import { useBackpackTicker } from '../hooks/useBackpackTicker';
 import { useAuth } from '../context/AuthContext';
@@ -13,6 +12,10 @@ import {
   useProTerminalFeeds,
   type ChartTf
 } from '../hooks/useProTerminalFeeds';
+import {
+  computeLivePaperMetrics,
+  usePaperPortfolio
+} from '../hooks/usePaperPortfolio';
 import {
   CRYPTO_ASSETS,
   DEFAULT_CRYPTO_ASSET,
@@ -42,7 +45,7 @@ const formatQuoteVol = (vol: number) => {
 export const TradingTerminal: React.FC = () => {
   const { user, profile } = useAuth();
   const wallet = useWallet();
-  const localOrderBook = useOrderBook();
+  const paper = usePaperPortfolio();
 
   const {
     events,
@@ -52,9 +55,7 @@ export const TradingTerminal: React.FC = () => {
     refreshStatus,
     approveTrade,
     rejectTrade,
-    triggerKillSwitch,
-    nudgePrice,
-    simulateTrade
+    triggerKillSwitch
   } = useContractEvents();
 
   const [tvSymbol, setTvSymbol] = useState(DEFAULT_CRYPTO_ASSET.tvSymbol);
@@ -128,6 +129,26 @@ export const TradingTerminal: React.FC = () => {
   const capPercentage = Math.min(100, Math.round((currentTotalSpend / maxTotalCap) * 100));
   const approvalThreshold = agentConfig?.approvalThreshold?.thresholdAmount ?? 0.5;
 
+  const livePriceMap = useMemo(() => {
+    const map: Record<string, number> = {};
+    for (const a of CRYPTO_ASSETS) {
+      const q = feeds.watchlistQuotes[a.bpSymbol];
+      const p =
+        a.bpSymbol === selectedBpSymbol && displayPrice > 0
+          ? displayPrice
+          : q?.lastPrice || a.defaultPrice;
+      map[`${a.unit}/USDC`] = p;
+      map[a.bpSymbol] = p;
+      map[a.unit] = p;
+    }
+    return map;
+  }, [feeds.watchlistQuotes, selectedBpSymbol, displayPrice]);
+
+  const paperMetrics = useMemo(
+    () => computeLivePaperMetrics(paper.portfolio, livePriceMap),
+    [paper.portfolio, livePriceMap]
+  );
+
   const bestAsk = feeds.asks[0]?.price || displayPrice;
   const bestBid = feeds.bids[0]?.price || displayPrice;
   const isLiveWs = backpack.isWsConnected || feeds.isWsConnected;
@@ -178,24 +199,39 @@ export const TradingTerminal: React.FC = () => {
               Terminal
             </Link>
             <Link
-              href="/automation"
-              className="px-3 py-1 rounded-[6px] text-[12px] font-medium text-[#707A8A] hover:text-[#1E2329] transition-colors"
-            >
-              Strategy Studio
-            </Link>
-            <Link
               href="/vault"
               className="px-3 py-1 rounded-[6px] text-[12px] font-medium text-[#707A8A] hover:text-[#1E2329] transition-colors"
             >
               Escrow Vault
             </Link>
+            <Link
+              href="/mcp"
+              className="px-3 py-1 rounded-[6px] text-[12px] font-medium text-[#707A8A] hover:text-[#1E2329] transition-colors"
+            >
+              MCP
+            </Link>
           </nav>
         </div>
 
         <div className="flex items-center space-x-2">
-          <div className="hidden xl:flex items-center space-x-1.5 px-2.5 py-1 rounded-[6px] bg-[#E6F9F1] text-[#03A66D] font-mono text-[11px] font-medium">
-            <span className="w-1.5 h-1.5 rounded-full bg-[#0ECB81] animate-pulse" />
-            <span>EVM Live</span>
+          {/* Live Paper Balance & PnL Badge */}
+          <div className="hidden lg:flex items-center space-x-2 px-2.5 py-1 rounded-[6px] bg-[#FAFAFA] border border-[#EAECEF] font-mono text-[11px] tabular-nums">
+            <span className="text-[#707A8A]">Paper Cash:</span>
+            <span className="font-bold text-[#1E2329]">
+              ${paper.portfolio.cashBalanceUsd.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+            </span>
+            <span className="text-[#EAECEF]">|</span>
+            <span
+              className={`font-bold ${
+                paperMetrics.totalPnlUsd >= 0 ? 'text-[#0ECB81]' : 'text-[#F6465D]'
+              }`}
+            >
+              {paperMetrics.totalPnlUsd >= 0 ? '+' : '-'}$
+              {Math.abs(paperMetrics.totalPnlUsd).toLocaleString(undefined, {
+                minimumFractionDigits: 2,
+                maximumFractionDigits: 2
+              })}
+            </span>
           </div>
 
           <div className="hidden sm:flex items-center space-x-1.5 px-2.5 py-1 rounded-[6px] bg-[#F5F5F5] text-[#1E2329] text-[11px]">
@@ -207,13 +243,13 @@ export const TradingTerminal: React.FC = () => {
                 strokeWidth="2"
               />
             </svg>
-            <span className="max-w-[130px] truncate">{userLabel}</span>
+            <span className="max-w-[120px] truncate">{userLabel}</span>
           </div>
 
           <button
             type="button"
             onClick={wallet.openWalletModal}
-            className="hidden lg:flex px-2.5 py-1 rounded-[6px] bg-[#F5F5F5] hover:bg-[#EAECEF] font-mono text-[11px] text-[#1E2329] items-center space-x-1.5 transition"
+            className="hidden xl:flex px-2.5 py-1 rounded-[6px] bg-[#F5F5F5] hover:bg-[#EAECEF] font-mono text-[11px] text-[#1E2329] items-center space-x-1.5 transition"
           >
             <span className="w-1.5 h-1.5 rounded-full bg-[#0ECB81]" />
             <span>{walletLabel}</span>
@@ -356,17 +392,12 @@ export const TradingTerminal: React.FC = () => {
         </div>
 
         <div className="hidden xl:flex items-center space-x-2 min-w-max pl-4">
-          <div className="px-2 py-0.5 rounded-full bg-[#F5F5F5] text-[10px] font-mono text-[#1E2329] flex items-center space-x-1">
+          <div className="px-2 py-0.5 rounded-full bg-[#E6F9F1] text-[10px] font-mono text-[#03A66D] font-semibold flex items-center space-x-1">
             <span className="w-1.5 h-1.5 rounded-full bg-[#0ECB81]" />
-            <span>
-              Escrow: {currentTotalSpend.toFixed(2)} / {maxTotalCap.toFixed(1)} ETH ({capPercentage}%)
-            </span>
+            <span>PAPER MODE • $100K</span>
           </div>
-          <div className="px-2 py-0.5 rounded-full bg-[#FFF7ED] text-[10px] font-mono font-medium text-[#C2410C]">
-            GATED: &gt; {approvalThreshold} ETH
-          </div>
-          <div className="px-2 py-0.5 rounded-full bg-[#F5F5F5] text-[10px] font-mono text-[#707A8A]">
-            Non-Custodial EVM • {currentAsset.badge}
+          <div className="px-2 py-0.5 rounded-full bg-[#F5F5F5] text-[10px] font-mono text-[#1E2329]">
+            Escrow: {currentTotalSpend.toFixed(2)} / {maxTotalCap.toFixed(1)} ETH ({capPercentage}%)
           </div>
         </div>
       </section>
@@ -392,8 +423,8 @@ export const TradingTerminal: React.FC = () => {
         <ProOrderBookColumn
           asks={feeds.asks}
           bids={feeds.bids}
-          localAsks={localOrderBook.asks}
-          localBids={localOrderBook.bids}
+          localAsks={[]}
+          localBids={[]}
           lastPrice={displayPrice}
           tickDirection={backpack.tickDirection}
           isLoading={feeds.isLoadingDepth}
@@ -403,7 +434,7 @@ export const TradingTerminal: React.FC = () => {
           onSelectPrice={handleSelectPrice}
         />
 
-        {/* CENTER: Chart + Spot Order Dock */}
+        {/* CENTER: Chart + Spot & AI Paper Order Dock */}
         <section className="flex-1 flex flex-col gap-1.5 min-w-0 min-h-0">
           <ProTerminalChart
             currentAsset={currentAsset}
@@ -426,37 +457,37 @@ export const TradingTerminal: React.FC = () => {
             bestAsk={bestAsk}
             bestBid={bestBid}
             externalPriceInput={externalPriceInput}
-            onPlaceOrder={localOrderBook.placeOrder}
-            isSubmitting={localOrderBook.isSubmitting}
+            watchlistQuotes={feeds.watchlistQuotes}
+            paperPortfolio={paper.portfolio}
+            isPaperBusy={paper.isBusy}
+            onExecutePaperTrade={paper.executePaperTrade}
+            onRunAiPaperAgent={paper.runAiPaperAgent}
             agentConfig={agentConfig}
-            currentTotalSpend={currentTotalSpend}
-            maxTotalCap={maxTotalCap}
-            capPercentage={capPercentage}
-            vaultAddress={vaultAddress}
+            onSelectAsset={handleSelectAsset}
             onOpenRulesModal={() => setIsRulesModalOpen(true)}
             onOrderSuccess={() => {
-              void feeds.refreshOpenOrders();
+              void refreshStatus();
+              void paper.refreshPortfolio();
+            }}
+            onStrategySaved={() => {
               void refreshStatus();
             }}
-            onNudgePrice={nudgePrice}
-            onSimulateTrade={simulateTrade}
             onToast={showToast}
           />
         </section>
 
-        {/* RIGHT: Watchlist + Live Market Trades */}
+        {/* RIGHT: Watchlist + Paper PnL Statement */}
         <ProRightSidebar
           activeAsset={currentAsset}
           livePrice={displayPrice}
           livePctChange={pctChange}
           watchlistQuotes={feeds.watchlistQuotes}
-          trades={feeds.trades}
-          openOrders={feeds.openOrders}
-          cancellingOrderId={feeds.cancellingOrderId}
-          feedSource={feedSource}
-          onCancelOrder={feeds.cancelOrder}
+          paperPortfolio={paper.portfolio}
+          isPaperBusy={paper.isBusy}
+          onClosePosition={paper.closePaperPosition}
+          onResetPaperAccount={paper.resetPaperAccount}
           onSelectAsset={handleSelectAsset}
-          onSelectPrice={handleSelectPrice}
+          onToast={showToast}
         />
       </main>
 
@@ -464,11 +495,6 @@ export const TradingTerminal: React.FC = () => {
       <ProAuditAndStatus
         events={events}
         pendingTrades={pendingTrades}
-        agentConfig={agentConfig}
-        vaultAddress={vaultAddress}
-        currentTotalSpend={currentTotalSpend}
-        maxTotalCap={maxTotalCap}
-        capPercentage={capPercentage}
         onApproveTrade={approveTrade}
         onRejectTrade={rejectTrade}
         onToast={showToast}

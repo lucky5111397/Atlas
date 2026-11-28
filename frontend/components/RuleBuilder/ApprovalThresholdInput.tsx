@@ -6,6 +6,7 @@ import type { ApprovalThreshold } from '../../../shared/types/agentConfig';
 
 interface ApprovalThresholdInputProps {
   value: ApprovalThreshold;
+  assetUnit?: string;
   onChange: (value: ApprovalThreshold) => void;
   tradeAmount: number;
   onTradeAmountChange: (amount: number) => void;
@@ -13,6 +14,7 @@ interface ApprovalThresholdInputProps {
 
 export const ApprovalThresholdInput: React.FC<ApprovalThresholdInputProps> = ({
   value,
+  assetUnit = 'ETH',
   onChange,
   tradeAmount,
   onTradeAmountChange
@@ -54,10 +56,10 @@ export const ApprovalThresholdInput: React.FC<ApprovalThresholdInputProps> = ({
               className="block w-full pl-3.5 pr-12 py-2.5 bg-[#faf6ef] border border-stone-200 rounded-lg text-stone-900 font-mono text-sm focus:outline-none focus:border-coral transition"
             />
             <span className="absolute inset-y-0 right-0 pr-3.5 flex items-center pointer-events-none text-stone-500 text-xs font-mono">
-              ETH
+              {assetUnit}
             </span>
           </div>
-          <p className="mt-1.5 text-[11px] text-stone-500 font-sans">Amount bought when trigger fires</p>
+          <p className="mt-1.5 text-[11px] text-stone-500 font-sans">Amount executed when trigger fires</p>
         </div>
 
         <div>
@@ -74,7 +76,7 @@ export const ApprovalThresholdInput: React.FC<ApprovalThresholdInputProps> = ({
               className="block w-full pl-3.5 pr-12 py-2.5 bg-[#faf6ef] border border-stone-200 rounded-lg text-stone-900 font-mono text-sm focus:outline-none focus:border-coral transition"
             />
             <span className="absolute inset-y-0 right-0 pr-3.5 flex items-center pointer-events-none text-stone-500 text-xs font-mono">
-              ETH
+              {assetUnit}
             </span>
           </div>
           <p className="mt-1.5 text-[11px] text-stone-500 font-sans">Pauses for owner sign-off</p>
@@ -85,7 +87,7 @@ export const ApprovalThresholdInput: React.FC<ApprovalThresholdInputProps> = ({
         <div className="p-3.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-800 text-xs flex items-center gap-2.5 font-mono">
           <span className="h-2 w-2 rounded-full bg-amber-500"></span>
           <span>
-            Order size ({tradeAmount} ETH) is above threshold ({value.thresholdAmount} ETH) — will pause for owner approval.
+            Order size ({tradeAmount} {assetUnit}) is above threshold ({value.thresholdAmount} {assetUnit}) — will pause for owner approval.
           </span>
         </div>
       )}

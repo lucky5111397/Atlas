@@ -6,10 +6,11 @@ import type { SpendingCap } from '../../../shared/types/agentConfig';
 
 interface CapInputProps {
   value: SpendingCap;
+  assetUnit?: string;
   onChange: (value: SpendingCap) => void;
 }
 
-export const CapInput: React.FC<CapInputProps> = ({ value, onChange }) => {
+export const CapInput: React.FC<CapInputProps> = ({ value, assetUnit = 'ETH', onChange }) => {
   const handleMaxTotalChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const maxTotalSpend = Number.parseFloat(e.target.value) || 0;
     onChange({ ...value, maxTotalSpend });
@@ -50,7 +51,7 @@ export const CapInput: React.FC<CapInputProps> = ({ value, onChange }) => {
               className="block w-full pl-3.5 pr-12 py-2.5 bg-[#faf6ef] border border-stone-200 rounded-lg text-stone-900 font-mono text-sm focus:outline-none focus:border-coral transition"
             />
             <span className="absolute inset-y-0 right-0 pr-3.5 flex items-center pointer-events-none text-stone-500 text-xs font-mono">
-              ETH
+              {assetUnit}
             </span>
           </div>
           <p className="mt-1.5 text-[11px] text-stone-500 font-sans">Cumulative ceiling for the agent</p>
@@ -70,7 +71,7 @@ export const CapInput: React.FC<CapInputProps> = ({ value, onChange }) => {
               className="block w-full pl-3.5 pr-12 py-2.5 bg-[#faf6ef] border border-stone-200 rounded-lg text-stone-900 font-mono text-sm focus:outline-none focus:border-coral transition"
             />
             <span className="absolute inset-y-0 right-0 pr-3.5 flex items-center pointer-events-none text-stone-500 text-xs font-mono">
-              ETH
+              {assetUnit}
             </span>
           </div>
           <p className="mt-1.5 text-[11px] text-stone-500 font-sans">Hard limit on single transactions</p>

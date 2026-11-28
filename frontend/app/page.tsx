@@ -288,14 +288,19 @@ export default function HomePage() {
                 }
                 className="text-center space-y-4"
               >
-                <h1 className="text-[42px] sm:text-[62px] md:text-[74px] lg:text-[80px] leading-[0.98] tracking-[-0.04em] font-semibold">
-                  <span className="block text-stone-400/75 font-medium">A New Way</span>
-                  <span className="block text-[#141614]">to Manage Your</span>
-                  <span className="block text-[#141614]">Digital Wealth</span>
+                <h1 className="text-[40px] sm:text-[60px] md:text-[72px] lg:text-[78px] leading-[1.0] tracking-[-0.04em]">
+                  <span
+                    className="block font-semibold italic tracking-[-0.02em] text-[#4E584C] pb-1"
+                    style={{ fontFamily: 'var(--font-playfair), Georgia, serif' }}
+                  >
+                    A Smarter Way to
+                  </span>
+                  <span className="block font-bold text-[#141614]">Command Your</span>
+                  <span className="block font-bold text-[#141614]">Digital Wealth</span>
                 </h1>
 
-                <p className="text-[13px] sm:text-[15px] text-stone-500 max-w-md mx-auto leading-relaxed font-normal">
-                  Take full control of your crypto assets with our comprehensive portfolio management platform.
+                <p className="text-[13px] sm:text-[15px] text-stone-500 max-w-lg mx-auto leading-relaxed font-normal">
+                  Trade real-time order books, automate AI execution rules, and protect every position with non-custodial EVM limits.
                 </p>
               </motion.div>
 

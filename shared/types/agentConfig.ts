@@ -19,7 +19,7 @@ export interface ApprovalThreshold {
 export interface AgentConfig {
   id?: string;
   name: string;
-  assetPair: 'ETH/USDC';
+  assetPair: string;
   trigger: TriggerCondition;
   spendingCap: SpendingCap;
   approvalThreshold: ApprovalThreshold;

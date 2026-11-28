@@ -15,6 +15,7 @@ export class PriceFeedService extends EventEmitter {
   private timer: NodeJS.Timeout | null = null;
   private manualOverride = false;
   private matchingEngine: MatchingEngine;
+  private extraPairsProvider: (() => string[]) | null = null;
 
   constructor(matchingEngine: MatchingEngine) {
     super();
@@ -29,6 +30,10 @@ export class PriceFeedService extends EventEmitter {
         this.emitPrice('orderbook');
       }
     });
+  }
+
+  public setExtraPairsProvider(provider: () => string[]): void {
+    this.extraPairsProvider = provider;
   }
 
   public getCurrentPrice(): number {
@@ -74,7 +79,7 @@ export class PriceFeedService extends EventEmitter {
     // Initial sync with Backpack
     this.syncWithBackpack();
 
-    // Poll live Backpack Exchange ticker
+    // Poll live Backpack Exchange ticker (plus any active non-ETH strategy pairs)
     this.timer = setInterval(async () => {
       if (!this.manualOverride) {
         try {
@@ -83,16 +88,54 @@ export class PriceFeedService extends EventEmitter {
             this.currentPrice = Number(parseFloat(ticker.lastPrice).toFixed(2));
             this.matchingEngine.setLastPrice(this.currentPrice);
             this.emitPrice('backpack');
-            return;
           }
         } catch {
           // Graceful fallback to drift if offline
           const drift = (Math.random() - 0.49) * 1.2;
           this.currentPrice = Number((this.currentPrice + drift).toFixed(2));
           this.matchingEngine.setLastPrice(this.currentPrice);
+          this.emitPrice('orderbook');
         }
+      } else {
+        this.emitPrice('manual');
       }
-      this.emitPrice(this.manualOverride ? 'manual' : 'orderbook');
+
+      const extraPairs = this.extraPairsProvider ? this.extraPairsProvider() : [];
+      for (const pair of extraPairs) {
+        const normalized = pair.replace('_', '/').toUpperCase();
+        if (normalized === 'ETH/USDC') continue;
+        const bpSym = normalized.replace('/', '_');
+        try {
+          const ticker = await backpackClient.getTicker(bpSym);
+          const p = parseFloat(ticker?.lastPrice);
+          if (Number.isFinite(p) && p > 0) {
+            this.emit('price', {
+              asset: normalized,
+              price: p,
+              timestamp: Date.now(),
+              source: 'backpack'
+            } satisfies PriceTick);
+            continue;
+          }
+        } catch {}
+
+        try {
+          const base = normalized.split('/')[0];
+          const bRes = await fetch(`https://api.binance.com/api/v3/ticker/price?symbol=${base}USDT`);
+          if (bRes.ok) {
+            const bData = (await bRes.json()) as { price?: string };
+            const p = parseFloat(String(bData?.price || ''));
+            if (Number.isFinite(p) && p > 0) {
+              this.emit('price', {
+                asset: normalized,
+                price: p,
+                timestamp: Date.now(),
+                source: 'backpack'
+              } satisfies PriceTick);
+            }
+          }
+        } catch {}
+      }
     }, intervalMs);
   }
 

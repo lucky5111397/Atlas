@@ -46,6 +46,17 @@ export class RuleEngine {
     this.inFlightUids.delete(uid);
   }
 
+  public getActiveAssetPairs(): string[] {
+    const pairs = new Set<string>();
+    for (const config of this.userConfigs.values()) {
+      if (config.active) {
+        const raw = (config.trigger?.asset || config.assetPair || 'ETH/USDC').trim().toUpperCase();
+        pairs.add(raw.replace('_', '/'));
+      }
+    }
+    return Array.from(pairs);
+  }
+
   public async evaluateAll(tick: PriceTick): Promise<EvaluationResult[]> {
     const results: EvaluationResult[] = [];
     for (const [uid, config] of this.userConfigs.entries()) {
@@ -77,6 +88,18 @@ export class RuleEngine {
     }
 
     const trigger = config.trigger;
+    const configAsset = (trigger?.asset || config.assetPair || 'ETH/USDC')
+      .replace('_', '/')
+      .toUpperCase();
+    const tickAsset = (tick.asset || 'ETH/USDC').replace('_', '/').toUpperCase();
+    if (configAsset !== tickAsset) {
+      return {
+        firebaseUid: uid,
+        triggered: false,
+        reason: `tick ${tickAsset} does not match strategy pair ${configAsset}`
+      };
+    }
+
     const isTriggerMet = this.checkTrigger(tick.price, trigger);
     if (!isTriggerMet) {
       return {
@@ -105,6 +128,7 @@ export class RuleEngine {
 
       const { fills } = this.matchingEngine.createOrder({
         userId: uid,
+        symbol: config.assetPair || 'ETH/USDC',
         side: config.action,
         type: 'MARKET',
         quantity: config.tradeAmount

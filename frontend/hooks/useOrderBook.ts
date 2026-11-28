@@ -7,6 +7,7 @@ import { useAuth } from '../context/AuthContext';
 import type { OrderBookData } from '../../shared/types/agentConfig';
 
 export interface PlaceOrderParams {
+  symbol?: string;
   side: 'BUY' | 'SELL';
   type?: 'LIMIT' | 'MARKET';
   price?: number;

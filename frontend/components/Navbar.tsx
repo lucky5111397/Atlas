@@ -152,6 +152,16 @@ export const Navbar: React.FC = () => {
               Terminal
             </Link>
             <Link
+              href="/mcp"
+              className={`px-2 sm:px-2.5 py-1.5 rounded-full whitespace-nowrap transition-colors duration-150 ${
+                pathname === '/mcp'
+                  ? 'text-stone-950 bg-black/[0.05]'
+                  : 'hover:text-stone-950 hover:bg-black/[0.035]'
+              }`}
+            >
+              MCP
+            </Link>
+            <Link
               href="/#how-it-works"
               onClick={handleHowItWorksClick}
               className="px-2 sm:px-2.5 py-1.5 rounded-full whitespace-nowrap hover:text-stone-950 hover:bg-black/[0.035] transition-colors duration-150"

@@ -83,39 +83,44 @@ export const RuleBuilder: React.FC<RuleBuilderProps> = ({
   const applyPreset = (type: 'dip' | 'momentum' | 'strict') => {
     hasEditedRef.current = true;
     const base = currentPrice || 2525;
+    const pair = config.assetPair || config.trigger?.asset || 'ETH/USDC';
+    const unit = pair.split('/')[0] || 'ETH';
     if (type === 'dip') {
       setConfig((prev) => ({
         ...prev,
-        name: 'ETH Value Dip Buyer',
-        trigger: { asset: 'ETH/USDC', type: 'PRICE_BELOW', targetPrice: Math.round(base - 40) },
+        name: `${unit} Value Dip Buyer`,
+        assetPair: pair,
+        trigger: { asset: pair, type: 'PRICE_BELOW', targetPrice: Number((base * 0.96).toFixed(2)) },
         spendingCap: { maxTotalSpend: 5.0, maxPerTradeSpend: 1.0, currentTotalSpend: 0 },
         approvalThreshold: { thresholdAmount: 0.5 },
         tradeAmount: 0.35,
         action: 'BUY'
       }));
-      showToast('Loaded Preset: ETH Value Dip Buyer');
+      showToast(`Loaded Preset: ${unit} Value Dip Buyer`);
     } else if (type === 'momentum') {
       setConfig((prev) => ({
         ...prev,
-        name: 'Breakout Momentum Scalper',
-        trigger: { asset: 'ETH/USDC', type: 'PRICE_ABOVE', targetPrice: Math.round(base + 35) },
+        name: `${unit} Breakout Momentum`,
+        assetPair: pair,
+        trigger: { asset: pair, type: 'PRICE_ABOVE', targetPrice: Number((base * 1.03).toFixed(2)) },
         spendingCap: { maxTotalSpend: 4.0, maxPerTradeSpend: 0.8, currentTotalSpend: 0 },
         approvalThreshold: { thresholdAmount: 0.4 },
         tradeAmount: 0.4,
         action: 'BUY'
       }));
-      showToast('Loaded Preset: Breakout Momentum Scalper');
+      showToast(`Loaded Preset: ${unit} Breakout Momentum`);
     } else if (type === 'strict') {
       setConfig((prev) => ({
         ...prev,
-        name: 'Strict Risk Guard',
-        trigger: { asset: 'ETH/USDC', type: 'PRICE_BELOW', targetPrice: Math.round(base - 60) },
+        name: `${unit} Strict Risk Guard`,
+        assetPair: pair,
+        trigger: { asset: pair, type: 'PRICE_BELOW', targetPrice: Number((base * 0.94).toFixed(2)) },
         spendingCap: { maxTotalSpend: 2.0, maxPerTradeSpend: 0.5, currentTotalSpend: 0 },
         approvalThreshold: { thresholdAmount: 0.25 },
         tradeAmount: 0.2,
         action: 'BUY'
       }));
-      showToast('Loaded Preset: Strict Risk Guard');
+      showToast(`Loaded Preset: ${unit} Strict Risk Guard`);
     }
   };
 
@@ -170,6 +175,8 @@ export const RuleBuilder: React.FC<RuleBuilderProps> = ({
       'deactivate'
     );
   };
+
+  const activeUnit = (config.assetPair || config.trigger?.asset || 'ETH/USDC').split('/')[0] || 'ETH';
 
   return (
     <div className="relative">
@@ -255,15 +262,25 @@ export const RuleBuilder: React.FC<RuleBuilderProps> = ({
 
           <TriggerInput
             value={config.trigger}
+            action={config.action}
+            onActionChange={(action) => {
+              hasEditedRef.current = true;
+              setConfig((prev) => ({ ...prev, action }));
+            }}
             onChange={(trigger) => {
               hasEditedRef.current = true;
-              setConfig((prev) => ({ ...prev, trigger }));
+              setConfig((prev) => ({
+                ...prev,
+                assetPair: trigger.asset || prev.assetPair,
+                trigger
+              }));
             }}
             currentPrice={currentPrice}
           />
 
           <CapInput
             value={config.spendingCap}
+            assetUnit={activeUnit}
             onChange={(spendingCap) => {
               hasEditedRef.current = true;
               setConfig((prev) => ({ ...prev, spendingCap }));
@@ -272,6 +289,7 @@ export const RuleBuilder: React.FC<RuleBuilderProps> = ({
 
           <ApprovalThresholdInput
             value={config.approvalThreshold}
+            assetUnit={activeUnit}
             onChange={(approvalThreshold) => {
               hasEditedRef.current = true;
               setConfig((prev) => ({ ...prev, approvalThreshold }));

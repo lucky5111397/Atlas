@@ -3,14 +3,25 @@
 import React from 'react';
 import { ArrowDownCircle, ArrowUpCircle } from 'lucide-react';
 import type { TriggerCondition, TriggerType } from '../../../shared/types/agentConfig';
+import { CRYPTO_ASSETS } from '../../lib/cryptoAssets';
 
 interface TriggerInputProps {
   value: TriggerCondition;
+  action: 'BUY' | 'SELL';
+  onActionChange: (action: 'BUY' | 'SELL') => void;
   onChange: (value: TriggerCondition) => void;
   currentPrice: number;
 }
 
-export const TriggerInput: React.FC<TriggerInputProps> = ({ value, onChange, currentPrice }) => {
+export const TriggerInput: React.FC<TriggerInputProps> = ({
+  value,
+  action,
+  onActionChange,
+  onChange,
+  currentPrice
+}) => {
+  const activeUnit = (value.asset || 'ETH/USDC').split('/')[0] || 'ETH';
+
   const handleTypeChange = (type: TriggerType) => {
     onChange({ ...value, type });
   };
@@ -27,10 +38,59 @@ export const TriggerInput: React.FC<TriggerInputProps> = ({ value, onChange, cur
           <span className="flex h-6 w-6 items-center justify-center rounded-lg bg-[#f3ede3] text-coral font-bold text-xs border border-stone-200 font-mono">
             1
           </span>
-          <h3 className="font-medium text-stone-900 text-sm">Trigger Condition</h3>
+          <h3 className="font-medium text-stone-900 text-sm">Token, Action &amp; Trigger</h3>
         </div>
         <div className="text-xs text-stone-500 font-mono">
-          ETH: <span className="text-stone-900 font-semibold">${currentPrice.toFixed(2)}</span>
+          {activeUnit}: <span className="text-stone-900 font-semibold">${currentPrice.toFixed(2)}</span>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 font-mono">
+        <div>
+          <label className="block text-xs text-stone-500 mb-1.5 uppercase tracking-[0.28px]">
+            Token Pair
+          </label>
+          <select
+            value={value.asset || 'ETH/USDC'}
+            onChange={(e) => onChange({ ...value, asset: e.target.value })}
+            className="block w-full px-3 py-2.5 bg-[#faf6ef] border border-stone-200 rounded-lg text-stone-900 text-xs font-semibold focus:outline-none focus:border-coral"
+          >
+            {CRYPTO_ASSETS.map((a) => (
+              <option key={a.bpSymbol} value={`${a.unit}/USDC`}>
+                {a.unit}/USDC ({a.name})
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div>
+          <label className="block text-xs text-stone-500 mb-1.5 uppercase tracking-[0.28px]">
+            Order Side
+          </label>
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={() => onActionChange('BUY')}
+              className={`py-2.5 rounded-lg text-xs font-bold transition ${
+                action === 'BUY'
+                  ? 'bg-[#0ECB81] text-white shadow-sm'
+                  : 'bg-[#faf6ef] border border-stone-200 text-stone-600'
+              }`}
+            >
+              BUY {activeUnit}
+            </button>
+            <button
+              type="button"
+              onClick={() => onActionChange('SELL')}
+              className={`py-2.5 rounded-lg text-xs font-bold transition ${
+                action === 'SELL'
+                  ? 'bg-[#F6465D] text-white shadow-sm'
+                  : 'bg-[#faf6ef] border border-stone-200 text-stone-600'
+              }`}
+            >
+              SELL {activeUnit}
+            </button>
+          </div>
         </div>
       </div>
 

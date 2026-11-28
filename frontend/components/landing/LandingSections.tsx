@@ -3,9 +3,9 @@
 import React from 'react';
 import Link from 'next/link';
 import { motion, useReducedMotion } from 'framer-motion';
-import { ArrowRight, ArrowUpRight, Check, LineChart, ShieldCheck, Layers } from 'lucide-react';
+import { ArrowRight, ArrowUpRight, Check } from 'lucide-react';
 import { AtlasBrandIcon } from '../AtlasBrandIcon';
-import { PortfolioCoinCard, PORTFOLIO_ASSETS_DATA } from './PortfolioCoinCard';
+import { CryptoOrbitShowcase } from './CryptoOrbitShowcase';
 
 const NETWORK_NAMES = [
   'BITCOIN',
@@ -85,8 +85,8 @@ export const LandingSections: React.FC = () => {
         </motion.div>
       </div>
 
-      {/* 2. Capabilities Bento (3 Frosted Glass Cards) */}
-      <div className="max-w-6xl mx-auto px-6 sm:px-10 py-16 sm:py-24 space-y-12">
+      {/* 2. Live Terminal Showcase (Replacing 01/02/03 Cards) */}
+      <div className="max-w-6xl mx-auto px-6 sm:px-10 py-16 sm:py-24 space-y-10">
         <motion.div {...revealProps} className="text-center max-w-2xl mx-auto space-y-3">
           <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#EFF5EE] border border-[#6EA274]/35 text-[10px] font-mono uppercase tracking-[0.18em] text-[#3B6B40]">
             Calm Precision
@@ -95,163 +95,53 @@ export const LandingSections: React.FC = () => {
             Designed for clarity. Built for execution.
           </h2>
           <p className="text-sm sm:text-base text-stone-500 leading-relaxed font-normal">
-            Every view removes visual clutter—bringing live portfolio balances, market liquidity, and risk controls into one serene workspace.
+            Every view removes visual clutter—bringing live L2 orderbooks, real-time candlestick charts, and AI strategy execution into one serene workspace.
           </p>
         </motion.div>
 
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-5 sm:gap-6">
-          {/* Card 01 */}
-          <motion.div
-            {...revealProps}
-            className="rounded-[22px] bg-white/80 backdrop-blur-xl border border-white p-6 sm:p-7 shadow-[0_14px_40px_rgba(20,28,20,0.05)] flex flex-col justify-between gap-6"
-          >
-            <div className="space-y-3">
-              <div className="flex items-center justify-between">
-                <div className="w-9 h-9 rounded-xl bg-[#F4F6F3] border border-black/[0.06] flex items-center justify-center text-[#141614]">
-                  <LineChart className="w-4 h-4" />
-                </div>
-                <span className="text-[11px] font-mono text-stone-400">01</span>
-              </div>
-              <h3 className="text-lg font-semibold tracking-[-0.02em] text-[#141614]">
-                Unified Wealth Tracking
-              </h3>
-              <p className="text-xs sm:text-[13px] text-stone-500 leading-relaxed">
-                Continuous mark-to-market balances, smooth income vs. drawdowns, and allocation weights rendered without noise.
-              </p>
+        <motion.div
+          {...revealProps}
+          className="max-w-5xl mx-auto rounded-[22px] bg-white/95 border border-white p-2.5 sm:p-4 shadow-[0_24px_75px_rgba(20,28,20,0.09)] space-y-2.5"
+        >
+          <div className="flex items-center justify-between px-2 pt-0.5">
+            <div className="flex items-center gap-1.5">
+              <span className="w-2.5 h-2.5 rounded-full bg-[#F6465D]/70" />
+              <span className="w-2.5 h-2.5 rounded-full bg-[#F0B90B]/70" />
+              <span className="w-2.5 h-2.5 rounded-full bg-[#0ECB81]/70" />
+              <span className="ml-2 text-[11px] font-mono text-stone-400">
+                atlas.protocol / terminal
+              </span>
             </div>
+            <Link
+              href="/terminal"
+              className="inline-flex items-center gap-1 text-[11px] font-mono font-medium text-[#2D8653] hover:text-[#141614] transition"
+            >
+              <span className="w-1.5 h-1.5 rounded-full bg-[#4D8B55]" />
+              <span>Open Live Terminal</span>
+              <ArrowUpRight className="w-3 h-3" />
+            </Link>
+          </div>
 
-            <div className="rounded-2xl bg-[#F6F7F5] border border-black/[0.05] p-3.5 space-y-2">
-              <div className="flex items-center justify-between text-[11px]">
-                <span className="text-stone-500">Net Portfolio</span>
-                <span className="text-[#2D8653] font-medium tabular-nums">+4.82%</span>
-              </div>
-              <div className="text-base font-semibold tracking-[-0.02em] tabular-nums">
-                $498,098<span className="text-stone-400">.00</span>
-              </div>
-              <svg viewBox="0 0 180 34" className="w-full h-8 overflow-visible" aria-hidden="true">
-                <path
-                  d="M2 28 C 28 24, 48 16, 76 19 C 102 22, 122 8, 178 4"
-                  fill="none"
-                  stroke="#141614"
-                  strokeWidth="1.8"
-                  strokeLinecap="round"
-                />
-                <circle cx="178" cy="4" r="3" fill="#4D8B55" />
-              </svg>
-            </div>
-          </motion.div>
-
-          {/* Card 02 */}
-          <motion.div
-            {...revealProps}
-            className="rounded-[22px] bg-white/80 backdrop-blur-xl border border-white p-6 sm:p-7 shadow-[0_14px_40px_rgba(20,28,20,0.05)] flex flex-col justify-between gap-6"
-          >
-            <div className="space-y-3">
-              <div className="flex items-center justify-between">
-                <div className="w-9 h-9 rounded-xl bg-[#F4F6F3] border border-black/[0.06] flex items-center justify-center text-[#141614]">
-                  <Layers className="w-4 h-4" />
-                </div>
-                <span className="text-[11px] font-mono text-stone-400">02</span>
-              </div>
-              <h3 className="text-lg font-semibold tracking-[-0.02em] text-[#141614]">
-                Live Liquidity Screener
-              </h3>
-              <p className="text-xs sm:text-[13px] text-stone-500 leading-relaxed">
-                Track real-time spot depth, 24h range velocity, and cross-pair spreads directly inside the Markets directory.
-              </p>
-            </div>
-
-            <div className="space-y-2">
-              <PortfolioCoinCard
-                coin={PORTFOLIO_ASSETS_DATA[0]}
-                variant="dashboard-row"
-              />
-              <Link
-                href="/markets"
-                className="inline-flex items-center gap-1.5 text-xs font-medium text-[#141614] hover:text-[#3B6B40] transition pt-1"
-              >
-                <span>Open Markets</span>
-                <ArrowUpRight className="w-3.5 h-3.5" />
-              </Link>
-            </div>
-          </motion.div>
-
-          {/* Card 03 */}
-          <motion.div
-            {...revealProps}
-            className="rounded-[22px] bg-white/80 backdrop-blur-xl border border-white p-6 sm:p-7 shadow-[0_14px_40px_rgba(20,28,20,0.05)] flex flex-col justify-between gap-6"
-          >
-            <div className="space-y-3">
-              <div className="flex items-center justify-between">
-                <div className="w-9 h-9 rounded-xl bg-[#F4F6F3] border border-black/[0.06] flex items-center justify-center text-[#141614]">
-                  <ShieldCheck className="w-4 h-4" />
-                </div>
-                <span className="text-[11px] font-mono text-stone-400">03</span>
-              </div>
-              <h3 className="text-lg font-semibold tracking-[-0.02em] text-[#141614]">
-                Guarded Execution Desk
-              </h3>
-              <p className="text-xs sm:text-[13px] text-stone-500 leading-relaxed">
-                Move seamlessly from serene oversight into high-frequency charts, L2 orderbooks, and deterministic guardrails.
-              </p>
-            </div>
-
-            <div className="space-y-3">
-              <div className="rounded-2xl bg-[#F6F7F5] border border-black/[0.05] px-3.5 py-2.5 flex items-center justify-between text-[11px]">
-                <span className="flex items-center gap-2 text-stone-600">
-                  <span className="w-2 h-2 rounded-full bg-[#4D8B55]" />
-                  <span>Risk Guardrails Active</span>
-                </span>
-                <span className="font-mono text-stone-400">VERIFIED</span>
-              </div>
-              <Link
-                href="/terminal"
-                className="inline-flex items-center gap-1.5 text-xs font-medium text-[#141614] hover:text-[#3B6B40] transition"
-              >
-                <span>Open Terminal</span>
-                <ArrowUpRight className="w-3.5 h-3.5" />
-              </Link>
-            </div>
-          </motion.div>
-        </div>
+          <div className="rounded-[14px] overflow-hidden border border-[#EAECEF] bg-white">
+            <img
+              src="/terminal-preview.jpg"
+              alt="Atlas live trading terminal featuring order book, candlestick chart, and AI execution dock"
+              loading="lazy"
+              className="w-full h-auto object-contain block"
+            />
+          </div>
+        </motion.div>
       </div>
 
-      {/* 3. Nature-Backed Custody & Control Split Showcase */}
+      {/* 3. Multi-Chain Orbiting Ecosystem & Control Split Showcase */}
       <div className="max-w-6xl mx-auto px-6 sm:px-10 pb-16 sm:pb-24">
         <motion.div
           {...revealProps}
           className="rounded-[24px] bg-[#E7ECE5]/75 border border-white p-6 sm:p-10 lg:p-12 grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-center"
         >
-          {/* Left Visual Nature Frame */}
-          <div className="lg:col-span-6 relative h-[300px] sm:h-[360px] rounded-[20px] overflow-hidden border border-white/90 shadow-[0_20px_60px_rgba(20,28,20,0.12)]">
-            <img
-              src="/cliff-waterfall-hero.png"
-              alt="Misty valley waterfall landscape"
-              loading="lazy"
-              className="w-full h-full object-cover object-right saturate-[0.86]"
-            />
-            <div
-              aria-hidden="true"
-              className="absolute inset-0 bg-gradient-to-t from-black/55 via-black/15 to-transparent"
-            />
-            <div className="absolute left-4 right-4 bottom-4 rounded-2xl bg-white/88 backdrop-blur-xl border border-white p-4 shadow-lg flex items-center justify-between gap-4">
-              <div>
-                <div className="text-[10px] font-mono uppercase tracking-[0.14em] text-stone-400">
-                  Portfolio Stability
-                </div>
-                <div className="text-sm font-semibold text-[#141614] mt-0.5">
-                  98.4% Healthy Balance
-                </div>
-              </div>
-              <div className="w-24 sm:w-28 space-y-1.5 text-right">
-                <span className="text-[11px] font-medium text-[#2D8653] tabular-nums">
-                  Low Drift (0.4%)
-                </span>
-                <div className="h-1.5 w-full rounded-full bg-stone-200 overflow-hidden">
-                  <div className="h-full w-[88%] rounded-full bg-[#4D8B55]" />
-                </div>
-              </div>
-            </div>
+          {/* Left Orbiting Cryptocurrency Circles */}
+          <div className="lg:col-span-6">
+            <CryptoOrbitShowcase />
           </div>
 
           {/* Right Copy Column */}

@@ -8,8 +8,8 @@ import { AtlasBrandIcon } from './AtlasBrandIcon';
 export const ConditionalFooter: React.FC = () => {
   const pathname = usePathname();
 
-  // Hide giant multi-column footer on focused single-screen app routes like /terminal, /automation, /builder
-  if (pathname === '/terminal' || pathname === '/automation' || pathname === '/builder') {
+  // Hide giant multi-column footer on focused single-screen app routes like /terminal, /builder
+  if (pathname === '/terminal' || pathname === '/builder') {
     return null;
   }
 
@@ -42,8 +42,8 @@ export const ConditionalFooter: React.FC = () => {
                 </Link>
               </li>
               <li>
-                <Link href="/automation" className="hover:text-[#c24127] transition">
-                  Strategy Studio
+                <Link href="/mcp" className="hover:text-[#c24127] transition">
+                  MCP Server
                 </Link>
               </li>
               <li>

@@ -2,21 +2,16 @@
 
 import React, { useMemo, useState } from 'react';
 import { ChevronDown, ChevronUp } from 'lucide-react';
-import type { AgentConfig, TradeEventPayload } from '../../../shared/types/agentConfig';
+import type { TradeEventPayload } from '../../../shared/types/agentConfig';
 import { CRYPTO_ASSETS, formatAssetPrice, type CryptoAsset } from '../../lib/cryptoAssets';
 import type { WatchlistPairQuote } from '../../hooks/useProTerminalFeeds';
 
-type AuditTab = 'ledger' | 'pending' | 'guardrails';
+type AuditTab = 'ledger' | 'pending';
 type LedgerFilter = 'ALL' | 'EXECUTED' | 'PENDING' | 'BLOCKED';
 
 interface ProAuditAndStatusProps {
   events: TradeEventPayload[];
   pendingTrades: TradeEventPayload[];
-  agentConfig: AgentConfig | null;
-  vaultAddress: string;
-  currentTotalSpend: number;
-  maxTotalCap: number;
-  capPercentage: number;
   onApproveTrade: (tradeId: string) => Promise<boolean>;
   onRejectTrade: (tradeId: string) => Promise<boolean>;
   onToast: (text: string, type: 'success' | 'warn' | 'error' | 'info') => void;
@@ -31,11 +26,6 @@ const FOOTER_PAIRS = ['ETH_USDC', 'BTC_USDC', 'SOL_USDC', 'RENDER_USDC', 'AVAX_U
 export const ProAuditAndStatus: React.FC<ProAuditAndStatusProps> = ({
   events,
   pendingTrades,
-  agentConfig,
-  vaultAddress,
-  currentTotalSpend,
-  maxTotalCap,
-  capPercentage,
   onApproveTrade,
   onRejectTrade,
   onToast,
@@ -99,24 +89,10 @@ export const ProAuditAndStatus: React.FC<ProAuditAndStatusProps> = ({
                 {pendingTrades.length}
               </span>
             </button>
-            <button
-              type="button"
-              onClick={() => {
-                setAuditTab('guardrails');
-                setCollapsed(false);
-              }}
-              className={`px-2.5 py-0.5 rounded-[4px] font-medium text-[11px] transition ${
-                auditTab === 'guardrails' && !collapsed
-                  ? 'bg-[#1E2329] text-white'
-                  : 'text-[#707A8A] hover:text-[#1E2329]'
-              }`}
-            >
-              Vault Guardrails &amp; Hard Caps
-            </button>
           </div>
 
           <div className="flex items-center space-x-2">
-            {auditTab !== 'guardrails' && !collapsed && (
+            {!collapsed && (
               <div className="flex items-center space-x-1 text-[10px]">
                 {(
                   [
@@ -153,37 +129,9 @@ export const ProAuditAndStatus: React.FC<ProAuditAndStatusProps> = ({
         </div>
 
         {!collapsed && (
-          auditTab === 'guardrails' ? (
-            <div className="p-2.5 grid grid-cols-2 sm:grid-cols-4 gap-2.5 font-mono text-[11px]">
-              <div className="bg-[#FAFAFA] p-2 rounded-[6px] border border-[#EAECEF]">
-                <div className="text-[10px] text-[#707A8A]">STRATEGY</div>
-                <div className="font-bold text-[#1E2329] mt-0.5 truncate">
-                  {agentConfig?.name || 'ETH Momentum Guard'}
-                </div>
-              </div>
-              <div className="bg-[#FAFAFA] p-2 rounded-[6px] border border-[#EAECEF]">
-                <div className="text-[10px] text-[#707A8A]">ESCROW UTILIZATION</div>
-                <div className="font-bold text-[#0ECB81] mt-0.5">
-                  {currentTotalSpend.toFixed(2)} / {maxTotalCap.toFixed(1)} ETH ({capPercentage}%)
-                </div>
-              </div>
-              <div className="bg-[#FAFAFA] p-2 rounded-[6px] border border-[#EAECEF]">
-                <div className="text-[10px] text-[#707A8A]">SINGLE CAP / GATE</div>
-                <div className="font-bold text-[#C2410C] mt-0.5">
-                  Max {agentConfig?.spendingCap?.maxPerTradeSpend ?? 1.5} ETH • Gate &gt;{' '}
-                  {agentConfig?.approvalThreshold?.thresholdAmount ?? 0.5} ETH
-                </div>
-              </div>
-              <div className="bg-[#FAFAFA] p-2 rounded-[6px] border border-[#EAECEF]">
-                <div className="text-[10px] text-[#707A8A]">VAULT CONTRACT</div>
-                <div className="font-semibold text-[#1E2329] mt-0.5 truncate" title={vaultAddress}>
-                  {vaultAddress.slice(0, 8)}...{vaultAddress.slice(-6)}
-                </div>
-              </div>
-            </div>
-          ) : visibleEvents.length === 0 ? (
+          visibleEvents.length === 0 ? (
             <div className="py-3 text-center font-mono text-[11px] text-[#707A8A]">
-              No execution records logged yet. Place an order or run a simulation above.
+              No execution records logged yet. Place an order above to see live execution logs.
             </div>
           ) : (
             <div className="overflow-x-auto max-h-[88px]">

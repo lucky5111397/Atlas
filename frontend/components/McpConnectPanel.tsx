@@ -68,10 +68,10 @@ export const McpConnectPanel: React.FC = () => {
       mcpServers: {
         atlas: {
           command: 'node',
-          args: ['<PATH_TO_ATLAS>\\mcp-server\\dist\\index.js'],
+          args: ['<PATH_TO_ATLAS>/mcp-server/dist/index.js'],
           env: {
             ATLAS_API_URL: BACKEND_HTTP_URL,
-            ATLAS_MCP_TOKEN: '<PASTE_YOUR_GENERATED_TOKEN>'
+            ATLAS_MCP_TOKEN: rawTokenOnce || '<PASTE_YOUR_GENERATED_TOKEN>'
           }
         }
       }
@@ -88,7 +88,7 @@ export const McpConnectPanel: React.FC = () => {
       const res = await authFetch(`${BACKEND_HTTP_URL}/api/mcp/tokens`);
       const json = await res.json().catch(() => ({}));
       if (!res.ok) {
-        setError(json.error || 'Failed to load Claude Desktop connection tokens.');
+        setError(json.error || 'Failed to load MCP connection tokens.');
         return;
       }
       if (Array.isArray(json.tokens)) {
@@ -202,28 +202,25 @@ export const McpConnectPanel: React.FC = () => {
   const activeTokens = tokens.filter((t) => t.status === 'active');
 
   return (
-    <section
-      aria-labelledby="claude-desktop-mcp-heading"
-      className="max-w-3xl mx-auto font-sans"
-    >
-      <div className="cohere-card-console p-6 space-y-5 shadow-2xl border border-console-border">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-console-border">
+    <section aria-labelledby="claude-desktop-mcp-heading" className="font-sans">
+      <div className="bg-[#fffdf9] p-6 space-y-5 shadow-sm border border-stone-200 rounded-2xl">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-stone-200">
           <div className="space-y-1">
             <div className="inline-flex items-center gap-2">
-              <span className="px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 font-mono text-[10px] uppercase font-semibold tracking-wider">
+              <span className="px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 font-mono text-[10px] uppercase font-semibold tracking-wider">
                 READ-ONLY MCP
               </span>
-              <span className="font-mono text-[11px] text-muted">
+              <span className="font-mono text-[11px] text-stone-500">
                 // read:strategies • read:orders
               </span>
             </div>
             <h2
               id="claude-desktop-mcp-heading"
-              className="text-xl font-semibold text-white tracking-[-0.03em]"
+              className="text-xl font-semibold text-stone-900 tracking-[-0.03em]"
             >
-              Connect to Claude Desktop
+              Connect to Claude Desktop &amp; MCP Clients
             </h2>
-            <p className="text-xs text-muted leading-relaxed">
+            <p className="text-xs text-stone-600 leading-relaxed">
               Generate a scoped, read-only connection token for your Atlas account. Only a cryptographic hash is stored in MongoDB; trading, approvals, and strategy writes remain blocked.
             </p>
           </div>
@@ -233,7 +230,7 @@ export const McpConnectPanel: React.FC = () => {
           <div className="flex-1">
             <label
               htmlFor="mcp-token-label"
-              className="block text-xs text-muted mb-1.5 font-mono uppercase tracking-[0.28px]"
+              className="block text-xs text-stone-600 mb-1.5 font-mono uppercase tracking-[0.28px]"
             >
               Token Label
             </label>
@@ -244,7 +241,7 @@ export const McpConnectPanel: React.FC = () => {
               value={label}
               onChange={(e) => setLabel(e.target.value)}
               placeholder="Claude Desktop"
-              className="block w-full px-3.5 py-2.5 bg-console-elevated border border-console-border rounded-lg text-white font-mono text-xs focus:outline-none focus:border-coral transition"
+              className="block w-full px-3.5 py-2.5 bg-[#faf6ef] border border-stone-200 rounded-lg text-stone-900 font-mono text-xs focus:outline-none focus:border-stone-900 transition"
             />
           </div>
 
@@ -261,16 +258,16 @@ export const McpConnectPanel: React.FC = () => {
         {error && (
           <div
             role="alert"
-            className="p-3 rounded-xl bg-rose-950/50 border border-rose-500/40 text-rose-200 text-xs font-mono flex flex-wrap items-center justify-between gap-2"
+            className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-mono flex flex-wrap items-center justify-between gap-2"
           >
             <div className="flex items-center gap-2">
-              <AlertCircle aria-hidden="true" className="w-4 h-4 text-rose-400 shrink-0" />
+              <AlertCircle aria-hidden="true" className="w-4 h-4 text-rose-600 shrink-0" />
               <span>{error}</span>
             </div>
             <button
               type="button"
               onClick={() => void loadTokens()}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-rose-500/20 hover:bg-rose-500/30 text-white border border-rose-400/40 min-h-[28px]"
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-rose-100 hover:bg-rose-200 text-rose-900 border border-rose-300 min-h-[28px]"
             >
               <RefreshCw aria-hidden="true" className="w-3 h-3" />
               <span>Retry</span>
@@ -279,25 +276,25 @@ export const McpConnectPanel: React.FC = () => {
         )}
 
         {rawTokenOnce && (
-          <div className="p-4 rounded-xl bg-emerald-950/30 border border-emerald-500/40 space-y-3">
+          <div className="p-4 rounded-xl bg-emerald-50 border border-emerald-200 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-xs font-mono text-emerald-300 font-semibold">
-                <ShieldCheck aria-hidden="true" className="w-4 h-4 text-emerald-400" />
+              <div className="flex items-center gap-2 text-xs font-mono text-emerald-800 font-semibold">
+                <ShieldCheck aria-hidden="true" className="w-4 h-4 text-emerald-600" />
                 <span>Copy this token now — it is shown only once</span>
               </div>
               <button
                 type="button"
                 onClick={() => setRawTokenOnce(null)}
-                className="text-[11px] font-mono text-zinc-300 hover:text-white px-2.5 py-1 rounded border border-console-border min-h-[28px]"
+                className="text-[11px] font-mono text-stone-600 hover:text-stone-900 px-2.5 py-1 rounded border border-stone-300 bg-white min-h-[28px]"
               >
                 Hide Token
               </button>
             </div>
 
-            <div className="flex items-center gap-2 bg-black/50 border border-console-border rounded-lg p-2.5">
+            <div className="flex items-center gap-2 bg-stone-900 border border-stone-800 rounded-lg p-2.5">
               <code
                 id="mcp-raw-token"
-                className="flex-1 text-xs font-mono text-emerald-200 break-all select-all"
+                className="flex-1 text-xs font-mono text-emerald-300 break-all select-all"
               >
                 {rawTokenOnce}
               </code>
@@ -306,12 +303,12 @@ export const McpConnectPanel: React.FC = () => {
                   type="button"
                   onClick={() => void handleCopy('token', rawTokenOnce)}
                   aria-label="Copy MCP connection token"
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-console-elevated hover:bg-zinc-800 border border-console-border text-xs font-mono text-white min-h-[32px] min-w-[32px] transition"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-stone-800 hover:bg-stone-700 border border-stone-700 text-xs font-mono text-white min-h-[32px] min-w-[32px] transition"
                 >
                   {copyStatus.token === 'copied' ? (
                     <Check aria-hidden="true" className="w-3.5 h-3.5 text-emerald-400" />
                   ) : (
-                    <Copy aria-hidden="true" className="w-3.5 h-3.5 text-zinc-300" />
+                    <Copy aria-hidden="true" className="w-3.5 h-3.5 text-stone-300" />
                   )}
                   <span>Copy</span>
                 </button>
@@ -330,14 +327,14 @@ export const McpConnectPanel: React.FC = () => {
 
         <div className="space-y-2.5">
           <div className="flex items-center justify-between">
-            <h3 className="text-xs font-mono uppercase tracking-[0.28px] text-muted">
+            <h3 className="text-xs font-mono uppercase tracking-[0.28px] text-stone-500">
               Active Connection Tokens ({activeTokens.length})
             </h3>
             <button
               type="button"
               onClick={() => void loadTokens()}
               disabled={isLoading}
-              className="inline-flex items-center gap-1 text-[11px] font-mono text-zinc-400 hover:text-white px-2 py-1 rounded min-h-[28px]"
+              className="inline-flex items-center gap-1 text-[11px] font-mono text-stone-500 hover:text-stone-900 px-2 py-1 rounded min-h-[28px]"
             >
               <RefreshCw aria-hidden="true" className={`w-3 h-3 ${isLoading ? 'animate-spin' : ''}`} />
               <span>Refresh</span>
@@ -345,33 +342,33 @@ export const McpConnectPanel: React.FC = () => {
           </div>
 
           {tokens.length === 0 ? (
-            <div className="p-4 rounded-xl bg-console-elevated border border-console-border text-xs font-mono text-muted">
+            <div className="p-4 rounded-xl bg-[#faf6ef] border border-stone-200 text-xs font-mono text-stone-500">
               {isLoading
                 ? 'Loading tokens...'
-                : 'No Claude Desktop connection tokens issued yet for this account.'}
+                : 'No MCP connection tokens issued yet for this account.'}
             </div>
           ) : (
             <ul className="space-y-2">
               {tokens.map((t) => (
                 <li
                   key={t.id}
-                  className="p-3 rounded-xl bg-console-elevated border border-console-border flex flex-wrap items-center justify-between gap-3 text-xs font-mono"
+                  className="p-3 rounded-xl bg-[#faf6ef] border border-stone-200 flex flex-wrap items-center justify-between gap-3 text-xs font-mono"
                 >
                   <div className="space-y-1 min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-white font-semibold">{t.label}</span>
-                      <span className="text-zinc-400">{t.tokenHint}</span>
+                      <span className="text-stone-900 font-semibold">{t.label}</span>
+                      <span className="text-stone-500">{t.tokenHint}</span>
                       <span
                         className={`px-2 py-0.5 rounded text-[10px] border ${
                           t.status === 'active'
-                            ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20'
-                            : 'bg-rose-500/10 text-rose-400 border-rose-500/20'
+                            ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                            : 'bg-rose-50 text-rose-700 border-rose-200'
                         }`}
                       >
                         {t.status.toUpperCase()}
                       </span>
                     </div>
-                    <div className="text-[11px] text-muted flex flex-wrap gap-x-3 gap-y-0.5">
+                    <div className="text-[11px] text-stone-500 flex flex-wrap gap-x-3 gap-y-0.5">
                       <span>Scopes: {t.permissions.join(', ')}</span>
                       <span>Expires: {formatShortDate(t.expiresAt)}</span>
                       {t.lastUsedAt && <span>Last used: {formatShortDate(t.lastUsedAt)}</span>}
@@ -384,7 +381,7 @@ export const McpConnectPanel: React.FC = () => {
                       onClick={() => void handleRevokeToken(t.id)}
                       disabled={revokingId === t.id}
                       aria-label={`Revoke token ${t.label} (${t.tokenHint})`}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-950/50 hover:bg-rose-900/70 text-rose-300 border border-rose-500/30 text-[11px] font-medium min-h-[32px] transition disabled:opacity-50"
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-[11px] font-medium min-h-[32px] transition disabled:opacity-50"
                     >
                       <Trash2 aria-hidden="true" className="w-3 h-3" />
                       <span>{revokingId === t.id ? 'Revoking...' : 'Revoke'}</span>
@@ -396,40 +393,41 @@ export const McpConnectPanel: React.FC = () => {
           )}
         </div>
 
-        <details className="rounded-xl bg-console-elevated border border-console-border p-3.5 text-xs">
-          <summary className="cursor-pointer font-mono text-zinc-200 font-medium select-none">
-            Claude Desktop configuration template (paste your token locally)
+        <details open className="rounded-xl bg-[#faf6ef] border border-stone-200 p-4 text-xs">
+          <summary className="cursor-pointer font-mono text-stone-900 font-semibold select-none">
+            Claude Desktop &amp; MCP Client JSON Configuration
           </summary>
-          <div className="mt-3 space-y-2">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-[11px] text-muted font-mono">
-                %APPDATA%\Claude\claude_desktop_config.json
-              </span>
+          <div className="mt-3 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-[11px] text-stone-600 font-mono space-y-0.5">
+                <div>macOS: ~/Library/Application Support/Claude/claude_desktop_config.json</div>
+                <div>Windows: %APPDATA%\Claude\claude_desktop_config.json</div>
+              </div>
               <div className="flex items-center gap-2">
                 <button
                   type="button"
                   onClick={() => void handleCopy('config', configSnippet)}
                   aria-label="Copy Claude Desktop config template"
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-black/40 hover:bg-zinc-800 border border-console-border text-[11px] font-mono text-white min-h-[28px]"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-stone-900 hover:bg-stone-800 text-[11px] font-mono text-white min-h-[28px]"
                 >
                   {copyStatus.config === 'copied' ? (
                     <Check aria-hidden="true" className="w-3 h-3 text-emerald-400" />
                   ) : (
-                    <Copy aria-hidden="true" className="w-3 h-3 text-zinc-300" />
+                    <Copy aria-hidden="true" className="w-3 h-3 text-stone-300" />
                   )}
                   <span>Copy JSON</span>
                 </button>
                 <span
                   role="status"
                   className={`text-[11px] font-mono transition-opacity duration-150 ${
-                    liveMessage.config ? 'opacity-100 text-emerald-300' : 'opacity-0 pointer-events-none'
+                    liveMessage.config ? 'opacity-100 text-emerald-700' : 'opacity-0 pointer-events-none'
                   }`}
                 >
                   {liveMessage.config}
                 </span>
               </div>
             </div>
-            <pre className="p-3 rounded-lg bg-black/50 border border-console-border overflow-x-auto text-[11px] font-mono text-zinc-300">
+            <pre className="p-3.5 rounded-lg bg-stone-900 border border-stone-800 overflow-x-auto text-[11px] font-mono text-stone-100">
               <code>{configSnippet}</code>
             </pre>
           </div>
