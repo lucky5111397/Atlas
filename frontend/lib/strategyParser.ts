@@ -56,17 +56,39 @@ export function parseNaturalLanguageStrategy(
   const marketPrice = livePriceMap[asset.bpSymbol] || asset.defaultPrice;
 
   // Action detection
-  const sellMatch = /\b(sell|short|exit|bech|becho|take profit|tp)\b/i.test(lower);
+  const sellMatch = /\b(sell|short|exit|close|dump|bech|becho|take profit|tp)\b/i.test(lower);
   const buyMatch = /\b(buy|long|accumulate|purchase|dip|kharid|kharido|le|lo)\b/i.test(lower);
   const action: 'BUY' | 'SELL' = sellMatch && !buyMatch ? 'SELL' : 'BUY';
 
-  // Target price detection (matches "@ 71", "at $71", "below 71", "71 dollars", "71 usdc", "$71")
+  // Detect explicit USD spend first so "$2500 of ETH" isn't treated as a target price
+  let usdSpend: number | null = null;
+  const usdSpendPatterns: RegExp[] = [
+    /(?:\$\s*(\d+(?:,\d{3})*(?:\.\d+)?)|(\d+(?:,\d{3})*(?:\.\d+)?)\s*(?:dollars?|usd|usdc|usdt))\s+(?:worth\s+)?(?:of|in|into|on)\b/i,
+    /\b(?:spend|invest|put|allocate|use)\s+\$?\s*(\d+(?:,\d{3})*(?:\.\d+)?)\b/i,
+    /\b(?:buy|sell|long|short)\s+\$\s*(\d+(?:,\d{3})*(?:\.\d+)?)\b(?!\s*(?:at|@|below|under|above|over))/i
+  ];
+  for (const rx of usdSpendPatterns) {
+    const m = prompt.match(rx);
+    const raw = m?.[1] || m?.[2];
+    if (raw) {
+      const usdAmt = parseFloat(raw.replace(/,/g, ''));
+      if (Number.isFinite(usdAmt) && usdAmt > 0) {
+        usdSpend = usdAmt;
+        break;
+      }
+    }
+  }
+
+  // Target price detection (matches "@ 71", "at $71", "below 71", "71 dollars", "71$", "$71")
   let targetPrice: number | null = null;
   const pricePatterns: RegExp[] = [
-    /(?:@|at|below|under|above|over|<=|>=|<|>|drops to|rises to|hits|reach|price)\s*\$?\s*(\d+(?:,\d{3})*(?:\.\d+)?)/i,
-    /\$\s*(\d+(?:,\d{3})*(?:\.\d+)?)/i,
-    /(\d+(?:,\d{3})*(?:\.\d+)?)\s*(?:dollars?|usd|usdc|usdt)\b/i
+    /(?:@|at|below|under|above|over|<=|>=|<|>|drops to|rises to|hits|reach|price)\s*\$?\s*(\d+(?:,\d{3})*(?:\.\d+)?)\$?/i,
+    /(\d+(?:,\d{3})*(?:\.\d+)?)\s*\$(?!\s*(?:worth\s+)?(?:of|in|into|on)\b)/i
   ];
+  if (usdSpend === null) {
+    pricePatterns.push(/\$\s*(\d+(?:,\d{3})*(?:\.\d+)?)/i);
+    pricePatterns.push(/(\d+(?:,\d{3})*(?:\.\d+)?)\s*(?:dollars?|usd|usdc|usdt)\b/i);
+  }
   for (const rx of pricePatterns) {
     const m = prompt.match(rx);
     if (m && m[1]) {
@@ -78,14 +100,12 @@ export function parseNaturalLanguageStrategy(
     }
   }
 
-  // Fallback: if no explicit price keyword, look for standalone trailing number if qty already parsed or not
+  // Fallback: if no explicit price keyword, use live market price when spending USD or current reference
   const explicitPriceFound = targetPrice !== null;
   const resolvedPrice =
     targetPrice ??
     Number(
-      (action === 'BUY' ? marketPrice * 0.98 : marketPrice * 1.02).toFixed(
-        marketPrice >= 100 ? 2 : marketPrice >= 1 ? 2 : 4
-      )
+      marketPrice.toFixed(marketPrice >= 100 ? 2 : marketPrice >= 1 ? 2 : 4)
     );
 
   // Trigger direction
@@ -102,7 +122,7 @@ export function parseNaturalLanguageStrategy(
     triggerType = resolvedPrice > marketPrice * 1.01 ? 'PRICE_ABOVE' : 'PRICE_BELOW';
   }
 
-  // Trade quantity detection: "<qty> SOL" or "buy <qty>"
+  // Trade quantity detection: "<qty> SOL", "buy <qty>", or "$2500 of ETH"
   let tradeAmount: number | null = null;
   const unitTokenRx = new RegExp(
     `(\\d+(?:\\.\\d+)?)\\s*(?:${escapeRegExp(asset.unit)}|${escapeRegExp(asset.name)})\\b`,
@@ -114,27 +134,18 @@ export function parseNaturalLanguageStrategy(
     if (Number.isFinite(q) && q > 0) tradeAmount = q;
   }
 
+  if (tradeAmount === null && usdSpend !== null && resolvedPrice > 0) {
+    tradeAmount = Number((usdSpend / resolvedPrice).toFixed(4));
+  }
+
   if (tradeAmount === null) {
     const actionQtyMatch = prompt.match(
-      /\b(?:buy|sell|long|short|order|size|amount)\s+(\d+(?:\.\d+)?)\b(?!\s*(?:dollars?|usd|usdc|usdt))/i
+      /\b(?:buy|sell|long|short|order|size|amount)\s+(\d+(?:\.\d+)?)\b(?!\s*(?:dollars?|usd|usdc|usdt|\$))/i
     );
     if (actionQtyMatch && actionQtyMatch[1]) {
       const q = parseFloat(actionQtyMatch[1]);
       if (Number.isFinite(q) && q > 0 && q !== targetPrice) {
         tradeAmount = q;
-      }
-    }
-  }
-
-  // Handle "$100 worth of SOL" or "100 usdc of sol"
-  if (tradeAmount === null) {
-    const usdWorthMatch = prompt.match(
-      /(\d+(?:\.\d+)?)\s*(?:dollars?|usd|usdc)\s+(?:worth\s+)?(?:of\s+)/i
-    );
-    if (usdWorthMatch && usdWorthMatch[1] && resolvedPrice > 0) {
-      const usdAmt = parseFloat(usdWorthMatch[1]);
-      if (Number.isFinite(usdAmt) && usdAmt > 0) {
-        tradeAmount = Number((usdAmt / resolvedPrice).toFixed(4));
       }
     }
   }

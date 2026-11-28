@@ -437,7 +437,7 @@ export function createAgentRunnerApp(deps: AgentRunnerAppDeps): Express {
   app.post('/api/ai/paper-trade', requireFirebaseAuth, async (req, res) => {
     try {
       const uid = req.auth!.uid;
-      const { prompt, activeSymbol, marketPrices, forceExecute } = req.body || {};
+      const { prompt, activeSymbol, marketPrices, forceExecute, previewOnly } = req.body || {};
       if (typeof prompt !== 'string' || !prompt.trim()) {
         return res.status(400).json({ error: 'Prompt instruction is required.' });
       }
@@ -461,8 +461,17 @@ export function createAgentRunnerApp(deps: AgentRunnerAppDeps): Express {
         activeSymbol: typeof activeSymbol === 'string' ? activeSymbol : 'ETH/USDC',
         marketPrices: safePrices,
         cashBalanceUsd: portfolioBefore.cashBalanceUsd,
-        openPositionsSummary: openSummary
+        openPositionsSummary: openSummary,
+        openPositions: portfolioBefore.positions
       });
+
+      if (previewOnly === true) {
+        return res.json({
+          status: 'parsed',
+          intent,
+          portfolio: portfolioBefore
+        });
+      }
 
       const unit = intent.symbol.split('/')[0] || 'ETH';
       const livePrice =

@@ -73,7 +73,7 @@ const DEFAULT_PAPER_STATE: PaperPortfolioState = {
 };
 
 export interface AiPaperTradeResult {
-  status: 'executed' | 'rule_armed' | 'error';
+  status: 'executed' | 'rule_armed' | 'parsed' | 'error';
   error?: string;
   intent?: {
     action: 'BUY' | 'SELL';
@@ -254,6 +254,7 @@ export function usePaperPortfolio() {
       activeSymbol: string;
       marketPrices: Record<string, number>;
       forceExecute?: boolean;
+      previewOnly?: boolean;
     }): Promise<AiPaperTradeResult> => {
       setIsBusy(true);
       try {
@@ -273,7 +274,7 @@ export function usePaperPortfolio() {
           setPortfolio(json.portfolio);
         }
         return {
-          status: json.status || 'executed',
+          status: json.status || (params.previewOnly ? 'parsed' : 'executed'),
           intent: json.intent,
           trade: json.trade
         };

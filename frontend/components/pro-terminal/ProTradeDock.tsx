@@ -43,6 +43,7 @@ interface ProTradeDockProps {
     activeSymbol: string;
     marketPrices: Record<string, number>;
     forceExecute?: boolean;
+    previewOnly?: boolean;
   }) => Promise<AiPaperTradeResult>;
   agentConfig: AgentConfig | null;
   onSelectAsset: (asset: CryptoAsset) => void;
@@ -87,6 +88,7 @@ export const ProTradeDock: React.FC<ProTradeDockProps> = ({
 
   // AI Strategy & Gemma Agent state
   const [agentPrompt, setAgentPrompt] = useState('');
+  const [isPromptDirty, setIsPromptDirty] = useState(false);
   const [isSavingStrategy, setIsSavingStrategy] = useState(false);
   const [agentStatusNote, setAgentStatusNote] = useState<string | null>(null);
   const [agentModelBadge, setAgentModelBadge] = useState<string>('Gemma-4-31B-IT');
@@ -216,30 +218,32 @@ export const ProTradeDock: React.FC<ProTradeDockProps> = ({
     }
   };
 
-  const handleExecuteAiAgent = async (customText?: string, forceExecute = false) => {
-    const promptText = (customText ?? agentPrompt).trim();
-    if (!promptText) {
-      onToast('Specify an instruction like "Buy 10 SOL at $71"', 'warn');
+  const handlePromptChange = (nextPrompt: string) => {
+    setAgentPrompt(nextPrompt);
+    const trimmed = nextPrompt.trim();
+    if (!trimmed) {
+      setIsPromptDirty(false);
+      setAgentStatusNote(null);
       return;
     }
 
+    setIsPromptDirty(true);
     strategyEditedRef.current = true;
-    const result = await onRunAiPaperAgent({
-      prompt: promptText,
-      activeSymbol: `${activeTerminalAsset.unit}/USDC`,
-      marketPrices: livePriceMap,
-      forceExecute
-    });
+    const parsed = parseNaturalLanguageStrategy(
+      trimmed,
+      strategyAsset || activeTerminalAsset,
+      livePriceMap,
+      strategyDraft
+    );
+    setStrategyDraft(parsed.config);
+    setAgentStatusNote(`Preview: ${parsed.summary}`);
+  };
 
-    if (result.status === 'error' || !result.intent) {
-      onToast(result.error || 'AI trade execution failed', 'error');
-      return;
-    }
-
-    const { intent } = result;
+  const applyAiIntentToDock = (intent: NonNullable<AiPaperTradeResult['intent']>, active: boolean) => {
     const matchedAsset = findCryptoAsset(intent.symbol);
     setAgentModelBadge(intent.modelUsed || 'Gemma-4-31B-IT');
     setAgentStatusNote(intent.reasoning);
+    strategyEditedRef.current = true;
 
     setStrategyDraft((prev) => ({
       ...prev,
@@ -252,12 +256,43 @@ export const ProTradeDock: React.FC<ProTradeDockProps> = ({
         type: intent.triggerType,
         targetPrice: intent.targetPrice
       },
-      active: result.status === 'rule_armed'
+      active
     }));
 
     if (matchedAsset.bpSymbol !== selectedBpSymbol) {
       onSelectAsset(matchedAsset);
     }
+
+    return matchedAsset;
+  };
+
+  const handleExecuteAiAgent = async (customText?: string, forceExecute?: boolean) => {
+    const promptText = (customText ?? agentPrompt).trim();
+    if (!promptText) {
+      onToast('Specify an instruction like "Buy 10 SOL" or "Buy SOL at $71"', 'warn');
+      return;
+    }
+
+    const isConditionalRule = /\b(if|when|drops?|rises?|breaks?|below|above|limit|trigger|arm|alert)\b/i.test(
+      promptText
+    );
+    const resolvedForceExecute = forceExecute ?? !isConditionalRule;
+
+    const result = await onRunAiPaperAgent({
+      prompt: promptText,
+      activeSymbol: `${activeTerminalAsset.unit}/USDC`,
+      marketPrices: livePriceMap,
+      forceExecute: resolvedForceExecute
+    });
+
+    if (result.status === 'error' || !result.intent) {
+      onToast(result.error || 'AI trade execution failed', 'error');
+      return;
+    }
+
+    const { intent } = result;
+    const matchedAsset = applyAiIntentToDock(intent, result.status === 'rule_armed');
+    setIsPromptDirty(false);
 
     if (result.status === 'executed' && result.trade) {
       onOrderSuccess();
@@ -279,27 +314,55 @@ export const ProTradeDock: React.FC<ProTradeDockProps> = ({
     }
   };
 
-  const handleDraftOnly = () => {
+  const handleParseAiOnly = async () => {
     const promptText = agentPrompt.trim();
     if (!promptText) {
-      onToast('Enter text for the agent first', 'warn');
+      onToast('Enter an instruction for the AI agent first', 'warn');
       return;
     }
-    strategyEditedRef.current = true;
-    const parsed = parseNaturalLanguageStrategy(
-      promptText,
-      strategyAsset || activeTerminalAsset,
-      livePriceMap,
-      strategyDraft
-    );
-    setStrategyDraft(parsed.config);
-    setAgentStatusNote(`Drafted locally: ${parsed.summary}`);
-    if (parsed.explicitTokenFound && parsed.asset.bpSymbol !== selectedBpSymbol) {
-      onSelectAsset(parsed.asset);
+
+    const result = await onRunAiPaperAgent({
+      prompt: promptText,
+      activeSymbol: `${activeTerminalAsset.unit}/USDC`,
+      marketPrices: livePriceMap,
+      previewOnly: true
+    });
+
+    if (result.status === 'error' || !result.intent) {
+      const parsed = parseNaturalLanguageStrategy(
+        promptText,
+        strategyAsset || activeTerminalAsset,
+        livePriceMap,
+        strategyDraft
+      );
+      setStrategyDraft(parsed.config);
+      setAgentStatusNote(`Parsed locally: ${parsed.summary}`);
+      setIsPromptDirty(false);
+      if (parsed.explicitTokenFound && parsed.asset.bpSymbol !== selectedBpSymbol) {
+        onSelectAsset(parsed.asset);
+      }
+      onToast(result.error ? `${result.error} (parsed locally)` : `Drafted: ${parsed.summary}`, 'info');
+      return;
     }
+
+    const matchedAsset = applyAiIntentToDock(result.intent, false);
+    setIsPromptDirty(false);
+    onToast(
+      `Parsed (${result.intent.modelUsed}): ${result.intent.action} ${result.intent.quantity} ${matchedAsset.unit} @ $${formatAssetPrice(
+        result.intent.targetPrice,
+        true
+      )}`,
+      'info'
+    );
   };
 
   const handleExecuteFormNow = async () => {
+    // If the user typed or modified a natural language command, parse it via AI and execute that exact order.
+    if (isPromptDirty && agentPrompt.trim()) {
+      await handleExecuteAiAgent(agentPrompt, true);
+      return;
+    }
+
     const qty = Number(strategyDraft.tradeAmount);
     if (!qty || qty <= 0) {
       onToast(`Enter a valid ${strategyAsset.unit} order size`, 'error');
@@ -323,7 +386,7 @@ export const ProTradeDock: React.FC<ProTradeDockProps> = ({
         `Paper ${strategyDraft.action}: ${qty} ${strategyAsset.unit} @ $${formatAssetPrice(
           strategyLivePrice,
           true
-        )}`,
+        )} ($${(qty * strategyLivePrice).toFixed(2)})`,
         'success'
       );
     } else {
@@ -681,7 +744,7 @@ export const ProTradeDock: React.FC<ProTradeDockProps> = ({
                 <input
                   type="text"
                   value={agentPrompt}
-                  onChange={(e) => setAgentPrompt(e.target.value)}
+                  onChange={(e) => handlePromptChange(e.target.value)}
                   placeholder='Instruct AI agent: e.g. "Buy 10 SOL" or "Buy SOL at $71" or "Sell 0.5 ETH"'
                   className="w-full bg-transparent text-[11.5px] text-[#1E2329] placeholder-[#929AA5] focus:outline-none border-none p-0"
                 />
@@ -689,10 +752,10 @@ export const ProTradeDock: React.FC<ProTradeDockProps> = ({
               <button
                 type="button"
                 disabled={isPaperBusy}
-                onClick={handleDraftOnly}
+                onClick={() => void handleParseAiOnly()}
                 className="h-[32px] px-2.5 rounded-[6px] bg-[#F5F5F5] hover:bg-[#EAECEF] text-[#1E2329] text-[11px] font-medium shrink-0 disabled:opacity-50"
               >
-                Draft
+                Parse AI
               </button>
               <button
                 type="submit"
@@ -700,7 +763,7 @@ export const ProTradeDock: React.FC<ProTradeDockProps> = ({
                 className="h-[32px] px-3 rounded-[6px] bg-[#1E2329] hover:bg-black text-white text-[11px] font-semibold inline-flex items-center gap-1 shrink-0 disabled:opacity-50"
               >
                 <Zap className="w-3 h-3 text-[#F0B90B]" />
-                <span>{isPaperBusy ? 'Running AI...' : 'Trade with AI'}</span>
+                <span>{isPaperBusy ? 'Executing...' : 'Execute AI'}</span>
               </button>
             </form>
 
@@ -718,8 +781,8 @@ export const ProTradeDock: React.FC<ProTradeDockProps> = ({
                     type="button"
                     disabled={isPaperBusy}
                     onClick={() => {
-                      setAgentPrompt(sample);
-                      void handleExecuteAiAgent(sample);
+                      handlePromptChange(sample);
+                      void handleExecuteAiAgent(sample, true);
                     }}
                     className="px-2 py-0.5 rounded bg-[#F5F5F5] hover:bg-[#EAECEF] text-[#1E2329] font-mono transition"
                   >
@@ -742,6 +805,7 @@ export const ProTradeDock: React.FC<ProTradeDockProps> = ({
                 type="button"
                 onClick={() => {
                   strategyEditedRef.current = true;
+                  setIsPromptDirty(false);
                   setStrategyDraft((prev) => ({ ...prev, action: 'BUY' }));
                 }}
                 className={`flex-1 rounded-[5px] text-[11px] font-semibold transition ${
@@ -756,6 +820,7 @@ export const ProTradeDock: React.FC<ProTradeDockProps> = ({
                 type="button"
                 onClick={() => {
                   strategyEditedRef.current = true;
+                  setIsPromptDirty(false);
                   setStrategyDraft((prev) => ({ ...prev, action: 'SELL' }));
                 }}
                 className={`flex-1 rounded-[5px] text-[11px] font-semibold transition ${
@@ -777,6 +842,7 @@ export const ProTradeDock: React.FC<ProTradeDockProps> = ({
                   const pair = `${chosen.unit}/USDC`;
                   const refPrice = livePriceMap[chosen.bpSymbol] || chosen.defaultPrice;
                   strategyEditedRef.current = true;
+                  setIsPromptDirty(false);
                   setStrategyDraft((prev) => ({
                     ...prev,
                     name: `${chosen.unit} ${prev.action} Rule`,
@@ -805,6 +871,7 @@ export const ProTradeDock: React.FC<ProTradeDockProps> = ({
                 value={strategyDraft.trigger.type}
                 onChange={(e) => {
                   strategyEditedRef.current = true;
+                  setIsPromptDirty(false);
                   const nextType = e.target.value as TriggerType;
                   setStrategyDraft((prev) => ({
                     ...prev,
@@ -827,6 +894,7 @@ export const ProTradeDock: React.FC<ProTradeDockProps> = ({
                 value={strategyDraft.trigger.targetPrice || ''}
                 onChange={(e) => {
                   strategyEditedRef.current = true;
+                  setIsPromptDirty(false);
                   const targetPrice = parseFloat(e.target.value) || 0;
                   setStrategyDraft((prev) => ({
                     ...prev,
@@ -851,6 +919,7 @@ export const ProTradeDock: React.FC<ProTradeDockProps> = ({
                 value={strategyDraft.tradeAmount || ''}
                 onChange={(e) => {
                   strategyEditedRef.current = true;
+                  setIsPromptDirty(false);
                   const tradeAmount = parseFloat(e.target.value) || 0;
                   setStrategyDraft((prev) => ({ ...prev, tradeAmount }));
                 }}
@@ -942,8 +1011,10 @@ export const ProTradeDock: React.FC<ProTradeDockProps> = ({
                 }`}
               >
                 {isPaperBusy
-                  ? 'Placing...'
-                  : `Execute ${strategyDraft.action} Now`}
+                  ? 'Executing...'
+                  : isPromptDirty && agentPrompt.trim()
+                  ? `Parse & Execute ${strategyDraft.action}`
+                  : `Execute ${strategyDraft.action} ${strategyDraft.tradeAmount} ${strategyAsset.unit}`}
               </button>
             </div>
           </div>

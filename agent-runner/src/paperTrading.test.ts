@@ -143,6 +143,40 @@ test('interpretPaperTradeWithAi falls back deterministically when client is not 
   assert.equal(limitBuyIntent.quantity, 10);
   assert.equal(limitBuyIntent.targetPrice, 65);
   assert.equal(limitBuyIntent.triggerType, 'PRICE_BELOW');
+
+  // USD spend before token ("Buy $2500 of ETH") must NOT confuse $2500 with price
+  const usdSpendIntent = await interpretPaperTradeWithAi(
+    {
+      prompt: 'Buy $2500 of ETH',
+      activeSymbol: 'SOL/USDC',
+      marketPrices: { 'ETH/USDC': 2000, 'SOL/USDC': 70 },
+      cashBalanceUsd: 100_000,
+      openPositionsSummary: 'None'
+    },
+    disabledClient
+  );
+  assert.equal(usdSpendIntent.action, 'BUY');
+  assert.equal(usdSpendIntent.symbol, 'ETH/USDC');
+  assert.equal(usdSpendIntent.orderMode, 'MARKET');
+  assert.equal(usdSpendIntent.quantity, 1.25);
+  assert.equal(usdSpendIntent.targetPrice, 2000);
+
+  // "sell all SOL" resolves full held position quantity
+  const sellAllIntent = await interpretPaperTradeWithAi(
+    {
+      prompt: 'sell all SOL',
+      activeSymbol: 'ETH/USDC',
+      marketPrices: { 'SOL/USDC': 75 },
+      cashBalanceUsd: 99_300,
+      openPositionsSummary: 'SOL/USDC: LONG 12.5 @ $70',
+      openPositions: { 'SOL/USDC': { quantity: 12.5, avgEntryPrice: 70 } }
+    },
+    disabledClient
+  );
+  assert.equal(sellAllIntent.action, 'SELL');
+  assert.equal(sellAllIntent.symbol, 'SOL/USDC');
+  assert.equal(sellAllIntent.orderMode, 'MARKET');
+  assert.equal(sellAllIntent.quantity, 12.5);
 });
 
 test('interpretPaperTradeWithAi parses mocked Gemma-4-31B-IT JSON response cleanly', async () => {

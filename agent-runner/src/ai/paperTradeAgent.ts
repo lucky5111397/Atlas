@@ -53,15 +53,43 @@ function defaultQtyForPrice(price: number): number {
   return 100;
 }
 
+export interface PaperOpenPositionSummary {
+  quantity: number;
+  avgEntryPrice: number;
+}
+
+function escapeRegExp(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function extractUsdSpendAmount(prompt: string): number | null {
+  // Match "$2500 of ETH", "2500 dollars worth of SOL", "spend $500 on BTC", "buy $500 sol"
+  const explicitSpendPatterns: RegExp[] = [
+    /(?:\$\s*(\d+(?:,\d{3})*(?:\.\d+)?)|(\d+(?:,\d{3})*(?:\.\d+)?)\s*(?:dollars?|usd|usdc|usdt))\s+(?:worth\s+)?(?:of|in|into|on)\b/i,
+    /\b(?:spend|invest|put|allocate|use)\s+\$?\s*(\d+(?:,\d{3})*(?:\.\d+)?)\b/i,
+    /\b(?:buy|sell|long|short)\s+\$\s*(\d+(?:,\d{3})*(?:\.\d+)?)\b(?!\s*(?:at|@|below|under|above|over))/i
+  ];
+  for (const rx of explicitSpendPatterns) {
+    const m = prompt.match(rx);
+    const raw = m?.[1] || m?.[2];
+    if (raw) {
+      const val = parseFloat(raw.replace(/,/g, ''));
+      if (Number.isFinite(val) && val > 0) return val;
+    }
+  }
+  return null;
+}
+
 function deterministicFallbackParse(
   prompt: string,
   activeSymbol: string,
-  marketPrices: Record<string, number>
+  marketPrices: Record<string, number>,
+  openPositions?: Record<string, PaperOpenPositionSummary>
 ): PaperTradeIntent {
   const lower = prompt.toLowerCase();
   let pair = activeSymbol.toUpperCase().replace('_', '/');
   for (const [tokenKey, mappedPair] of Object.entries(SUPPORTED_PAIRS)) {
-    const rx = new RegExp(`\\b${tokenKey.toLowerCase()}\\b`, 'i');
+    const rx = new RegExp(`\\b${escapeRegExp(tokenKey.toLowerCase())}\\b`, 'i');
     if (rx.test(lower)) {
       pair = mappedPair;
       break;
@@ -74,16 +102,22 @@ function deterministicFallbackParse(
     marketPrices[unit] ||
     100;
 
-  const isSell = /\b(sell|short|exit|bech|becho|take profit)\b/i.test(lower);
-  const isBuy = /\b(buy|long|accumulate|purchase|kharid|le)\b/i.test(lower);
+  const isSell = /\b(sell|short|exit|close|dump|bech|becho|take profit)\b/i.test(lower);
+  const isBuy = /\b(buy|long|accumulate|purchase|kharid|kharido|le|lo)\b/i.test(lower);
   const action: 'BUY' | 'SELL' = isSell && !isBuy ? 'SELL' : 'BUY';
+
+  // Detect explicit USD spend first so "$2500 of ETH" isn't confused with target price $2500
+  const usdSpend = extractUsdSpendAmount(prompt);
 
   let parsedPrice: number | null = null;
   const priceRxList = [
-    /(?:@|at|below|under|above|over|<=|>=|drops to|rises to|price)\s*\$?\s*(\d+(?:,\d{3})*(?:\.\d+)?)/i,
-    /\$\s*(\d+(?:,\d{3})*(?:\.\d+)?)/i,
-    /(\d+(?:,\d{3})*(?:\.\d+)?)\s*(?:dollars?|usd|usdc|usdt)\b/i
+    /(?:@|at|below|under|above|over|<=|>=|drops to|rises to|hits|reach|price)\s*\$?\s*(\d+(?:,\d{3})*(?:\.\d+)?)\$?/i,
+    /(\d+(?:,\d{3})*(?:\.\d+)?)\s*\$(?!\s*(?:worth\s+)?(?:of|in|into|on)\b)/i
   ];
+  if (usdSpend === null) {
+    priceRxList.push(/\$\s*(\d+(?:,\d{3})*(?:\.\d+)?)/i);
+    priceRxList.push(/(\d+(?:,\d{3})*(?:\.\d+)?)\s*(?:dollars?|usd|usdc|usdt)\b/i);
+  }
   for (const rx of priceRxList) {
     const m = prompt.match(rx);
     if (m?.[1]) {
@@ -96,26 +130,28 @@ function deterministicFallbackParse(
   }
 
   let qty: number | null = null;
-  const unitQtyMatch = prompt.match(new RegExp(`(\\d+(?:\\.\\d+)?)\\s*${unit}\\b`, 'i'));
+  const unitQtyMatch = prompt.match(
+    new RegExp(`(\\d+(?:\\.\\d+)?)\\s*${escapeRegExp(unit)}\\b`, 'i')
+  );
   if (unitQtyMatch?.[1]) {
     const q = parseFloat(unitQtyMatch[1]);
     if (Number.isFinite(q) && q > 0) qty = q;
   }
-  if (qty === null) {
-    const usdWorthMatch = prompt.match(
-      /(\d+(?:,\d{3})*(?:\.\d+)?)\s*(?:dollars?|usd|usdc)\s+(?:worth\s+)?(?:of\s+)?/i
-    );
-    if (usdWorthMatch?.[1] && !/at\s+\$?\s*\d+/i.test(usdWorthMatch[0])) {
-      const usdVal = parseFloat(usdWorthMatch[1].replace(/,/g, ''));
-      const refP = parsedPrice || livePrice;
-      if (Number.isFinite(usdVal) && usdVal > 0 && refP > 0) {
-        qty = Number((usdVal / refP).toFixed(4));
-      }
+  if (qty === null && usdSpend !== null) {
+    const refP = parsedPrice || livePrice;
+    if (refP > 0) {
+      qty = Number((usdSpend / refP).toFixed(4));
+    }
+  }
+  if (qty === null && /\b(all|full|entire|100%)\b/i.test(lower) && isSell && openPositions) {
+    const held = Math.abs(openPositions[pair]?.quantity || 0);
+    if (held > 0) {
+      qty = Number(held.toFixed(4));
     }
   }
   if (qty === null) {
     const actionQty = prompt.match(
-      /\b(?:buy|sell|long|short)\s+(\d+(?:\.\d+)?)\b(?!\s*(?:dollars?|usd|usdc|usdt))/i
+      /\b(?:buy|sell|long|short)\s+(\d+(?:\.\d+)?)\b(?!\s*(?:dollars?|usd|usdc|usdt|\$))/i
     );
     if (actionQty?.[1]) {
       const q = parseFloat(actionQty[1]);
@@ -164,6 +200,7 @@ export async function interpretPaperTradeWithAi(
     marketPrices: Record<string, number>;
     cashBalanceUsd: number;
     openPositionsSummary: string;
+    openPositions?: Record<string, PaperOpenPositionSummary>;
   },
   client: AmdTokenLabClient = createAmdTokenLabClient()
 ): Promise<PaperTradeIntent> {
@@ -209,7 +246,12 @@ Rules:
 }`;
 
   if (!client.isConfigured()) {
-    return deterministicFallbackParse(cleanPrompt, params.activeSymbol, params.marketPrices);
+    return deterministicFallbackParse(
+      cleanPrompt,
+      params.activeSymbol,
+      params.marketPrices,
+      params.openPositions
+    );
   }
 
   try {
@@ -236,7 +278,12 @@ Rules:
       parsed.triggerType === 'PRICE_ABOVE' ? 'PRICE_ABOVE' : 'PRICE_BELOW';
 
     if (!Number.isFinite(quantity) || quantity <= 0 || !Number.isFinite(targetPrice) || targetPrice <= 0) {
-      return deterministicFallbackParse(cleanPrompt, params.activeSymbol, params.marketPrices);
+      return deterministicFallbackParse(
+        cleanPrompt,
+        params.activeSymbol,
+        params.marketPrices,
+        params.openPositions
+      );
     }
 
     return {
@@ -254,6 +301,11 @@ Rules:
     };
   } catch (err) {
     console.warn('[ai-paper-agent] Falling back to deterministic parser:', (err as Error).message);
-    return deterministicFallbackParse(cleanPrompt, params.activeSymbol, params.marketPrices);
+    return deterministicFallbackParse(
+      cleanPrompt,
+      params.activeSymbol,
+      params.marketPrices,
+      params.openPositions
+    );
   }
 }
