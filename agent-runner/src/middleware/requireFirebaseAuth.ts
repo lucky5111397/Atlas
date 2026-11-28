@@ -1,11 +1,31 @@
 import type { Request, Response, NextFunction } from 'express';
 import { getFirebaseAdminApp, verifyFirebaseIdToken } from '../auth/firebaseAdmin.js';
+import {
+  isMcpConnectionToken,
+  verifyMcpToken,
+  type McpPermission,
+  type VerifyMcpTokenResult
+} from '../db/mcpTokenRepository.js';
+import { StorageUnavailableError } from '../db/mongoClient.js';
 
 export interface AuthenticatedUser {
   uid: string;
   email: string | null;
   displayName: string | null;
   photoURL: string | null;
+  authType?: 'firebase' | 'mcp_token';
+  mcpTokenId?: string;
+}
+
+export interface AuthMiddlewareDeps {
+  isFirebaseConfigured?: () => boolean;
+  verifyFirebaseToken?: (
+    token: string
+  ) => Promise<{ uid: string; email?: string; name?: string; picture?: string }>;
+  verifyMcpConnectionToken?: (
+    rawToken: string,
+    requiredPermission: McpPermission
+  ) => Promise<VerifyMcpTokenResult>;
 }
 
 declare global {
@@ -16,42 +36,131 @@ declare global {
   }
 }
 
-/**
- * Express middleware that requires and verifies a Firebase ID token in Authorization: Bearer <token>.
- */
-export async function requireFirebaseAuth(
-  req: Request,
-  res: Response,
-  next: NextFunction
-): Promise<void> {
+function extractBearerToken(req: Request, res: Response): string | null {
   const authHeader = req.headers.authorization;
   if (!authHeader) {
     res.status(401).json({ error: 'Unauthorized: missing Authorization header' });
-    return;
+    return null;
   }
 
   const match = authHeader.match(/^Bearer\s+(.+)$/i);
   const token = match?.[1]?.trim();
   if (!token) {
     res.status(401).json({ error: 'Unauthorized: invalid Authorization Bearer format' });
+    return null;
+  }
+
+  return token;
+}
+
+async function authenticateWithFirebase(
+  token: string,
+  req: Request,
+  res: Response,
+  next: NextFunction,
+  deps: AuthMiddlewareDeps
+): Promise<void> {
+  if (isMcpConnectionToken(token)) {
+    res.status(401).json({
+      error: 'Unauthorized: read-only MCP connection tokens cannot access this endpoint'
+    });
     return;
   }
 
-  if (!getFirebaseAdminApp()) {
+  const isConfigured = deps.isFirebaseConfigured
+    ? deps.isFirebaseConfigured()
+    : Boolean(getFirebaseAdminApp());
+  if (!isConfigured) {
     res.status(503).json({ error: 'Authentication service is not configured yet' });
     return;
   }
 
+  const verifyFn = deps.verifyFirebaseToken ?? verifyFirebaseIdToken;
   try {
-    const decoded = await verifyFirebaseIdToken(token);
+    const decoded = await verifyFn(token);
     req.auth = {
       uid: decoded.uid,
       email: typeof decoded.email === 'string' && decoded.email.length > 0 ? decoded.email : null,
       displayName: typeof decoded.name === 'string' && decoded.name.length > 0 ? decoded.name : null,
-      photoURL: typeof decoded.picture === 'string' && decoded.picture.length > 0 ? decoded.picture : null
+      photoURL:
+        typeof decoded.picture === 'string' && decoded.picture.length > 0 ? decoded.picture : null,
+      authType: 'firebase'
     };
     next();
   } catch {
     res.status(401).json({ error: 'Unauthorized: invalid or expired Firebase ID token' });
   }
 }
+
+/**
+ * Factory for Firebase-only authentication middleware (supports test injection).
+ */
+export function createRequireFirebaseAuth(deps: AuthMiddlewareDeps = {}) {
+  return async function requireFirebaseAuthMiddleware(
+    req: Request,
+    res: Response,
+    next: NextFunction
+  ): Promise<void> {
+    const token = extractBearerToken(req, res);
+    if (!token) return;
+    await authenticateWithFirebase(token, req, res, next, deps);
+  };
+}
+
+/**
+ * Middleware allowing either a Firebase ID token or a scoped read-only MCP connection token.
+ */
+export function createRequireFirebaseOrMcpReadAuth(
+  requiredPermission: McpPermission,
+  deps: AuthMiddlewareDeps = {}
+) {
+  return async function requireFirebaseOrMcpReadAuthMiddleware(
+    req: Request,
+    res: Response,
+    next: NextFunction
+  ): Promise<void> {
+    const token = extractBearerToken(req, res);
+    if (!token) return;
+
+    if (!isMcpConnectionToken(token)) {
+      await authenticateWithFirebase(token, req, res, next, deps);
+      return;
+    }
+
+    const verifyMcp = deps.verifyMcpConnectionToken ?? verifyMcpToken;
+    try {
+      const result = await verifyMcp(token, requiredPermission);
+      if (!result.ok) {
+        if (result.reason === 'forbidden') {
+          res.status(403).json({ error: 'Forbidden: MCP token lacks required permission' });
+          return;
+        }
+        res.status(401).json({
+          error: 'Unauthorized: invalid, expired, or revoked MCP connection token'
+        });
+        return;
+      }
+
+      req.auth = {
+        uid: result.firebaseUid,
+        email: null,
+        displayName: null,
+        photoURL: null,
+        authType: 'mcp_token',
+        mcpTokenId: result.tokenId
+      };
+      next();
+    } catch (err) {
+      if (err instanceof StorageUnavailableError) {
+        res.status(503).json({ error: 'Authentication storage is temporarily unavailable' });
+        return;
+      }
+      res.status(401).json({ error: 'Unauthorized: failed to verify MCP connection token' });
+    }
+  };
+}
+
+/**
+ * Express middleware that requires and verifies a Firebase ID token in Authorization: Bearer <token>.
+ */
+export const requireFirebaseAuth = createRequireFirebaseAuth();

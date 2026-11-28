@@ -6,7 +6,8 @@
   "scripts": {
     "build": "tsc",
     "start": "node dist/agent-runner/src/index.js",
-    "dev": "tsx watch src/index.ts"
+    "dev": "tsx watch src/index.ts",
+    "test": "tsx --test src/mcpIntegration.test.ts src/aiStrategyDraft.test.ts"
   },
   "dependencies": {
     "cors": "^2.8.5",

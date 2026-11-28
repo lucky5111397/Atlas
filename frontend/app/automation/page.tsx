@@ -2,6 +2,7 @@
 
 import React from 'react';
 import { RuleBuilder } from '../../components/RuleBuilder';
+import { McpConnectPanel } from '../../components/McpConnectPanel';
 import { useContractEvents } from '../../hooks/useContractEvents';
 import { SlidersHorizontal, Sparkles } from 'lucide-react';
 
@@ -41,6 +42,9 @@ export default function AutomationPage() {
         initialConfig={agentConfig || undefined}
         onSaveSuccess={() => void refreshStatus()}
       />
+
+      {/* Claude Desktop Read-Only MCP Connection */}
+      <McpConnectPanel />
     </div>
   );
 }

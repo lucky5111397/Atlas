@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "atlas": {
+      "command": "node",
+      "args": [
+        "C:\\path\\to\\Atlas\\mcp-server\\dist\\index.js"
+      ],
+      "env": {
+        "ATLAS_API_URL": "http://localhost:3001",
+        "ATLAS_MCP_TOKEN": "atlas_mcp_replace_with_generated_token"
+      }
+    }
+  }
+}
