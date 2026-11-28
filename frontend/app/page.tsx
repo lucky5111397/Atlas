@@ -10,12 +10,9 @@ import {
   ArrowUpRight,
   ChevronRight
 } from 'lucide-react';
-import { useBackpackTicker } from '../hooks/useBackpackTicker';
 import { motion, useScroll, useTransform } from 'framer-motion';
 
 export default function HomePage() {
-  const backpack = useBackpackTicker('ETH_USDC');
-
   // 3D Perspective Scroll Motion effect reference
   const containerRef = useRef<HTMLDivElement>(null);
   const { scrollYProgress } = useScroll({

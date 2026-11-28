@@ -20,6 +20,8 @@ import {
 import type { OrderBookEntry } from '../../../shared/types/agentConfig';
 import type { PlaceOrderParams } from '../../hooks/useOrderBook';
 import { BACKEND_HTTP_URL } from '../../lib/contractAddress';
+import { authFetch } from '../../lib/authFetch';
+import { useAuth } from '../../context/AuthContext';
 
 interface OrderBookTableProps {
   bids: OrderBookEntry[];
@@ -172,8 +174,10 @@ export const OrderBookTable: React.FC<OrderBookTableProps> = ({
   const [isTradesLoading, setIsTradesLoading] = useState(true);
 
   // Open working orders
+  const { user } = useAuth();
   const [openOrders, setOpenOrders] = useState<OpenOrder[]>([]);
   const [cancellingOrderId, setCancellingOrderId] = useState<string | null>(null);
+  const [cancelError, setCancelError] = useState<string | null>(null);
 
   // Helper to merge incremental depth deltas over WebSocket
   const applyDepthDelta = (
@@ -213,9 +217,9 @@ export const OrderBookTable: React.FC<OrderBookTableProps> = ({
     // 1. Initial snapshot fetch
     async function fetchInitialSnapshot() {
       try {
-        let res = await fetch(`/api/backpack/depth?symbol=${selectedPair}`);
+        let res = await authFetch(`/api/backpack/depth?symbol=${selectedPair}`);
         if (!res.ok) {
-          res = await fetch(`${BACKEND_HTTP_URL}/api/backpack/depth?symbol=${selectedPair}`);
+          res = await authFetch(`${BACKEND_HTTP_URL}/api/backpack/depth?symbol=${selectedPair}`);
         }
         if (!res.ok || !isMounted) {
           if (isMounted) setIsBackpackLoading(false);
@@ -251,9 +255,9 @@ export const OrderBookTable: React.FC<OrderBookTableProps> = ({
 
     async function fetchInitialTrades() {
       try {
-        let res = await fetch(`/api/backpack/trades?symbol=${selectedPair}&limit=25`);
+        let res = await authFetch(`/api/backpack/trades?symbol=${selectedPair}&limit=25`);
         if (!res.ok) {
-          res = await fetch(`${BACKEND_HTTP_URL}/api/backpack/trades?symbol=${selectedPair}&limit=25`);
+          res = await authFetch(`${BACKEND_HTTP_URL}/api/backpack/trades?symbol=${selectedPair}&limit=25`);
         }
         if (!res.ok || !isMounted) {
           if (isMounted) setIsTradesLoading(false);
@@ -432,10 +436,11 @@ export const OrderBookTable: React.FC<OrderBookTableProps> = ({
     };
   }, [selectedPair]);
 
-  // Poll open orders from matching engine
+  // Poll open orders from matching engine / MongoDB
   const fetchOpenOrders = useCallback(async () => {
+    if (!user) return;
     try {
-      const res = await fetch(`${BACKEND_HTTP_URL}/api/orderbook/orders`);
+      const res = await authFetch(`${BACKEND_HTTP_URL}/api/orderbook/orders`);
       if (res.ok) {
         const json = await res.json();
         if (Array.isArray(json.orders)) {
@@ -445,7 +450,7 @@ export const OrderBookTable: React.FC<OrderBookTableProps> = ({
     } catch {
       // Fallback
     }
-  }, []);
+  }, [user]);
 
   useEffect(() => {
     if (activeTab === 'orders') {
@@ -457,17 +462,21 @@ export const OrderBookTable: React.FC<OrderBookTableProps> = ({
 
   const handleCancelOrder = async (orderId: string) => {
     setCancellingOrderId(orderId);
+    setCancelError(null);
     try {
-      const res = await fetch(`${BACKEND_HTTP_URL}/api/orderbook/cancel`, {
+      const res = await authFetch(`${BACKEND_HTTP_URL}/api/orderbook/cancel`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ orderId })
       });
+      const json = await res.json().catch(() => ({}));
       if (res.ok) {
         setOpenOrders((prev) => prev.filter((o) => o.id !== orderId));
+      } else {
+        setCancelError(json.error || 'Failed to cancel order. Please retry.');
       }
     } catch {
-      // Error
+      setCancelError('Unable to reach server to cancel order. Please retry.');
     } finally {
       setCancellingOrderId(null);
     }
@@ -800,6 +809,12 @@ export const OrderBookTable: React.FC<OrderBookTableProps> = ({
             <div className="text-right">Price / Size</div>
             <div className="text-right">Action</div>
           </div>
+
+          {cancelError && (
+            <div role="alert" className="text-[11px] text-rose-300 bg-rose-950/50 border border-rose-500/30 rounded px-2.5 py-1.5">
+              {cancelError}
+            </div>
+          )}
 
           {openOrders.length === 0 ? (
             <div className="flex-1 flex flex-col items-center justify-center text-xs text-muted py-16 gap-2">

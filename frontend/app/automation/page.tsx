@@ -6,7 +6,7 @@ import { useContractEvents } from '../../hooks/useContractEvents';
 import { SlidersHorizontal, Sparkles } from 'lucide-react';
 
 export default function AutomationPage() {
-  const { currentPrice, agentConfig } = useContractEvents();
+  const { currentPrice, agentConfig, refreshStatus } = useContractEvents();
 
   return (
     <div className="space-y-4 max-w-6xl mx-auto font-sans">
@@ -39,6 +39,7 @@ export default function AutomationPage() {
       <RuleBuilder
         currentPrice={currentPrice}
         initialConfig={agentConfig || undefined}
+        onSaveSuccess={() => void refreshStatus()}
       />
     </div>
   );

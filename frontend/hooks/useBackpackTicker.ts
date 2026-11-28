@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useRef } from 'react';
 import { findCryptoAsset } from '../lib/cryptoAssets';
+import { authFetch } from '../lib/authFetch';
 
 export interface BackpackTickerData {
   symbol: string;
@@ -51,9 +52,7 @@ export function useBackpackTicker(symbol: string = 'ETH_USDC'): BackpackTickerDa
     // Fast initial HTTP fetch to guarantee instantaneous initial render
     async function fetchInitial() {
       try {
-        const res = await fetch(`/api/backpack/ticker?symbol=${encodeURIComponent(currentAsset.bpSymbol)}`, {
-          cache: 'no-store'
-        });
+        const res = await authFetch(`/api/backpack/ticker?symbol=${encodeURIComponent(currentAsset.bpSymbol)}`);
         if (res.ok && isMounted) {
           const json = await res.json();
           const nextPrice = parseFloat(json.lastPrice) || currentAsset.defaultPrice;

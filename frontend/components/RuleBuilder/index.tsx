@@ -1,13 +1,14 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { TriggerInput } from './TriggerInput';
 import { CapInput } from './CapInput';
 import { ApprovalThresholdInput } from './ApprovalThresholdInput';
-import { ArrowRight, Sparkles } from 'lucide-react';
+import { ArrowRight, Sparkles, AlertCircle, RefreshCw } from 'lucide-react';
 import type { AgentConfig } from '../../../shared/types/agentConfig';
 import { BACKEND_HTTP_URL } from '../../lib/contractAddress';
+import { authFetch } from '../../lib/authFetch';
 import { motion, AnimatePresence } from 'framer-motion';
 
 interface RuleBuilderProps {
@@ -26,6 +27,9 @@ export const RuleBuilder: React.FC<RuleBuilderProps> = ({
   const router = useRouter();
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [lastAction, setLastAction] = useState<'deploy' | 'deactivate' | null>(null);
+  const hasEditedRef = useRef(false);
 
   const showToast = (msg: string) => {
     setToastMsg(msg);
@@ -49,13 +53,35 @@ export const RuleBuilder: React.FC<RuleBuilderProps> = ({
     approvalThreshold: initialConfig?.approvalThreshold || {
       thresholdAmount: 0.5
     },
-    action: 'BUY',
+    action: initialConfig?.action || 'BUY',
     tradeAmount: initialConfig?.tradeAmount || 0.4,
-    active: true,
-    vaultAddress: initialConfig?.vaultAddress || '0xCf7Ed3AccA5a467e9e704C703E8D87F634fB0Fc9'
+    active: initialConfig?.active ?? true,
+    vaultAddress: initialConfig?.vaultAddress ?? ''
   });
 
+  useEffect(() => {
+    if (!initialConfig || hasEditedRef.current) return;
+    setConfig((prev) => ({
+      ...prev,
+      id: initialConfig.id || prev.id,
+      name: initialConfig.name || prev.name,
+      assetPair: initialConfig.assetPair || prev.assetPair,
+      trigger: initialConfig.trigger || prev.trigger,
+      spendingCap: initialConfig.spendingCap || prev.spendingCap,
+      approvalThreshold: initialConfig.approvalThreshold || prev.approvalThreshold,
+      action: initialConfig.action || prev.action,
+      tradeAmount:
+        typeof initialConfig.tradeAmount === 'number'
+          ? initialConfig.tradeAmount
+          : prev.tradeAmount,
+      active:
+        typeof initialConfig.active === 'boolean' ? initialConfig.active : prev.active,
+      vaultAddress: initialConfig.vaultAddress ?? prev.vaultAddress
+    }));
+  }, [initialConfig]);
+
   const applyPreset = (type: 'dip' | 'momentum' | 'strict') => {
+    hasEditedRef.current = true;
     const base = currentPrice || 2525;
     if (type === 'dip') {
       setConfig((prev) => ({
@@ -93,55 +119,56 @@ export const RuleBuilder: React.FC<RuleBuilderProps> = ({
     }
   };
 
-  const handleDeploy = async () => {
+  const persistConfig = async (payload: AgentConfig, actionType: 'deploy' | 'deactivate') => {
     setIsSubmitting(true);
+    setSaveError(null);
+    setLastAction(actionType);
     try {
-      const res = await fetch(`${BACKEND_HTTP_URL}/api/agent/config`, {
+      const res = await authFetch(`${BACKEND_HTTP_URL}/api/config`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ...config, active: true })
+        body: JSON.stringify(payload)
       });
 
-      if (res.ok) {
-        showToast('Rule successfully compiled & deployed to AgentVault!');
-        if (onSaveSuccess) onSaveSuccess();
-        if (onClose) onClose();
-        router.refresh();
-      } else {
-        showToast('Rule active locally in Vault context.');
-        if (onSaveSuccess) onSaveSuccess();
-        if (onClose) onClose();
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setSaveError(
+          json.error || 'Failed to save strategy to MongoDB. Please retry.'
+        );
+        return;
       }
-    } catch {
-      showToast('Rule updated & active.');
+
+      if (json.config) {
+        hasEditedRef.current = false;
+        setConfig(json.config);
+      }
+
+      showToast(
+        actionType === 'deploy'
+          ? 'Rule saved to MongoDB & compiled to AgentVault!'
+          : 'Strategy deactivated and saved.'
+      );
       if (onSaveSuccess) onSaveSuccess();
       if (onClose) onClose();
+      if (actionType === 'deploy') {
+        router.refresh();
+      }
+    } catch {
+      setSaveError('Unable to reach backend to save strategy. Please retry.');
     } finally {
       setIsSubmitting(false);
     }
   };
 
-  const handleDelete = async () => {
-    setIsSubmitting(true);
-    try {
-      const res = await fetch(`${BACKEND_HTTP_URL}/api/agent/config`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ...config, active: false, name: 'Deactivated Strategy' })
-      });
+  const handleDeploy = async () => {
+    await persistConfig({ ...config, active: true }, 'deploy');
+  };
 
-      if (res.ok) {
-        showToast('Strategy deactivated.');
-        if (onSaveSuccess) onSaveSuccess();
-        if (onClose) onClose();
-      }
-    } catch {
-      showToast('Strategy deactivated.');
-      if (onSaveSuccess) onSaveSuccess();
-      if (onClose) onClose();
-    } finally {
-      setIsSubmitting(false);
-    }
+  const handleDelete = async () => {
+    await persistConfig(
+      { ...config, active: false, name: config.name || 'Deactivated Strategy' },
+      'deactivate'
+    );
   };
 
   return (
@@ -205,23 +232,79 @@ export const RuleBuilder: React.FC<RuleBuilderProps> = ({
             </div>
           </div>
 
+          {/* Strategy Name */}
+          <div>
+            <label
+              htmlFor="strategy-name-input"
+              className="block text-xs text-muted mb-1.5 font-mono uppercase tracking-[0.28px]"
+            >
+              Strategy Name
+            </label>
+            <input
+              id="strategy-name-input"
+              type="text"
+              value={config.name}
+              onChange={(e) => {
+                hasEditedRef.current = true;
+                setConfig((prev) => ({ ...prev, name: e.target.value }));
+              }}
+              placeholder="ETH Momentum Guard"
+              className="block w-full px-3.5 py-2.5 bg-console-elevated border border-console-border rounded-lg text-white font-mono text-sm focus:outline-none focus:border-coral transition"
+            />
+          </div>
+
           <TriggerInput
             value={config.trigger}
-            onChange={(trigger) => setConfig((prev) => ({ ...prev, trigger }))}
+            onChange={(trigger) => {
+              hasEditedRef.current = true;
+              setConfig((prev) => ({ ...prev, trigger }));
+            }}
             currentPrice={currentPrice}
           />
 
           <CapInput
             value={config.spendingCap}
-            onChange={(spendingCap) => setConfig((prev) => ({ ...prev, spendingCap }))}
+            onChange={(spendingCap) => {
+              hasEditedRef.current = true;
+              setConfig((prev) => ({ ...prev, spendingCap }));
+            }}
           />
 
           <ApprovalThresholdInput
             value={config.approvalThreshold}
-            onChange={(approvalThreshold) => setConfig((prev) => ({ ...prev, approvalThreshold }))}
+            onChange={(approvalThreshold) => {
+              hasEditedRef.current = true;
+              setConfig((prev) => ({ ...prev, approvalThreshold }));
+            }}
             tradeAmount={config.tradeAmount}
-            onTradeAmountChange={(tradeAmount) => setConfig((prev) => ({ ...prev, tradeAmount }))}
+            onTradeAmountChange={(tradeAmount) => {
+              hasEditedRef.current = true;
+              setConfig((prev) => ({ ...prev, tradeAmount }));
+            }}
           />
+
+          {saveError && (
+            <div
+              role="alert"
+              className="p-3.5 rounded-xl bg-rose-950/50 border border-rose-500/40 text-rose-200 text-xs font-mono flex flex-wrap items-center justify-between gap-2"
+            >
+              <div className="flex items-center gap-2">
+                <AlertCircle aria-hidden="true" className="w-4 h-4 text-rose-400 shrink-0" />
+                <span>{saveError}</span>
+              </div>
+              <button
+                type="button"
+                disabled={isSubmitting}
+                onClick={() =>
+                  lastAction === 'deactivate' ? void handleDelete() : void handleDeploy()
+                }
+                className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-rose-500/20 hover:bg-rose-500/30 text-white border border-rose-400/40 transition disabled:opacity-50"
+              >
+                <RefreshCw aria-hidden="true" className="w-3 h-3" />
+                <span>Retry</span>
+              </button>
+            </div>
+          )}
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-2">
             <motion.button

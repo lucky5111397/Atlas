@@ -1,7 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { findCryptoAsset } from '@/lib/cryptoAssets';
+import { requireServerFirebaseAuth } from '@/lib/verifyServerAuth';
 
 export async function GET(req: NextRequest) {
+  const authError = await requireServerFirebaseAuth(req);
+  if (authError) return authError;
   const searchParams = req.nextUrl.searchParams;
   const symbol = searchParams.get('symbol') || 'ETH_USDC';
   const cleanSymbol = symbol.replace('BINANCE:', '').replace('USDT', '_USDC').toUpperCase();

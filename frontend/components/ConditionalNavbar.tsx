@@ -7,8 +7,7 @@ import { Navbar } from './Navbar';
 export const ConditionalNavbar: React.FC = () => {
   const pathname = usePathname();
 
-  // Render Navbar ONLY on homepage ('/' i.e. http://localhost:3000/)
-  if (pathname !== '/') {
+  if (pathname === '/login') {
     return null;
   }
 

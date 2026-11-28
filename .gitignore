@@ -1,4 +1,20 @@
+# Foundry
 out/
 cache/
 broadcast/
+
+# Environment
 .env
+.env.local
+.env*.local
+!.env.example
+!.env*.example
+
+# Node / TypeScript / Next.js
+node_modules/
+dist/
+.next/
+next-env.d.ts
+*.tsbuildinfo
+npm-debug.log*
+.playwright-mcp/

@@ -4,6 +4,7 @@ import type { PriceTick } from './priceFeed.js';
 import type { MatchingEngine } from './orderbook/matchingEngine.js';
 
 export interface EvaluationResult {
+  firebaseUid: string;
   triggered: boolean;
   reason: string;
   action?: 'BUY' | 'SELL';
@@ -15,94 +16,107 @@ export interface EvaluationResult {
 }
 
 export class RuleEngine {
-  private config: AgentConfig;
+  private userConfigs = new Map<string, AgentConfig>();
   private contractClient: ContractClient;
   private matchingEngine: MatchingEngine;
-  private lastTriggeredAt = 0;
+  private lastTriggeredByUid = new Map<string, number>();
+  private inFlightUids = new Set<string>();
   private cooldownMs = 5000;
-  private isProcessing = false;
 
-  constructor(
-    initialConfig: AgentConfig,
-    contractClient: ContractClient,
-    matchingEngine: MatchingEngine
-  ) {
-    this.config = initialConfig;
+  constructor(contractClient: ContractClient, matchingEngine: MatchingEngine) {
     this.contractClient = contractClient;
     this.matchingEngine = matchingEngine;
   }
 
-  public getConfig(): AgentConfig {
-    return this.config;
+  public getUserConfig(uid: string): AgentConfig | undefined {
+    return this.userConfigs.get(uid);
   }
 
-  public updateConfig(newConfig: Partial<AgentConfig>): AgentConfig {
-    this.config = { ...this.config, ...newConfig };
-    if (newConfig.vaultAddress) {
-      this.contractClient.setVaultAddress(newConfig.vaultAddress);
+  public setUserConfig(uid: string, config: AgentConfig): AgentConfig {
+    this.userConfigs.set(uid, config);
+    if (config.vaultAddress) {
+      this.contractClient.setVaultAddress(config.vaultAddress);
     }
-    return this.config;
+    return config;
   }
 
-  public async evaluate(tick: PriceTick): Promise<EvaluationResult> {
-    if (!this.config.active) {
-      return { triggered: false, reason: 'agent disabled' };
+  public removeUserConfig(uid: string): void {
+    this.userConfigs.delete(uid);
+    this.lastTriggeredByUid.delete(uid);
+    this.inFlightUids.delete(uid);
+  }
+
+  public async evaluateAll(tick: PriceTick): Promise<EvaluationResult[]> {
+    const results: EvaluationResult[] = [];
+    for (const [uid, config] of this.userConfigs.entries()) {
+      const result = await this.evaluateForUser(uid, config, tick);
+      if (result.triggered) {
+        results.push(result);
+      }
+    }
+    return results;
+  }
+
+  private async evaluateForUser(
+    uid: string,
+    config: AgentConfig,
+    tick: PriceTick
+  ): Promise<EvaluationResult> {
+    if (!config.active) {
+      return { firebaseUid: uid, triggered: false, reason: 'agent disabled' };
     }
 
     const now = Date.now();
-    if (now - this.lastTriggeredAt < this.cooldownMs) {
-      return { triggered: false, reason: 'cooldown' };
+    const lastTriggeredAt = this.lastTriggeredByUid.get(uid) || 0;
+    if (now - lastTriggeredAt < this.cooldownMs) {
+      return { firebaseUid: uid, triggered: false, reason: 'cooldown' };
     }
 
-    if (this.isProcessing) {
-      return { triggered: false, reason: 'in-flight' };
+    if (this.inFlightUids.has(uid)) {
+      return { firebaseUid: uid, triggered: false, reason: 'in-flight' };
     }
 
-    const trigger = this.config.trigger;
+    const trigger = config.trigger;
     const isTriggerMet = this.checkTrigger(tick.price, trigger);
-
     if (!isTriggerMet) {
       return {
+        firebaseUid: uid,
         triggered: false,
         reason: `price ${tick.price} outside trigger (${trigger.type} ${trigger.targetPrice})`
       };
     }
 
-    this.isProcessing = true;
-    this.lastTriggeredAt = now;
-
-    console.log(`[rule-engine] trigger fired: ${tick.price} matched ${trigger.type} $${trigger.targetPrice}`);
+    this.inFlightUids.add(uid);
+    this.lastTriggeredByUid.set(uid, now);
+    console.log(
+      `[rule-engine] trigger fired for user ${uid.slice(0, 6)}...: ${tick.price} matched ${trigger.type} $${trigger.targetPrice}`
+    );
 
     try {
       let txHash: string | undefined;
 
-      // 1. If on-chain vault is connected, submit transaction to enforce spending caps
       if (this.contractClient.vaultAddress) {
         const result = await this.contractClient.submitTrade(
-          this.config.tradeAmount,
+          config.tradeAmount,
           tick.price
         );
         txHash = result.hash;
       }
 
-      // 2. Execute against the Order Book Matching Engine
       const { fills } = this.matchingEngine.createOrder({
-        userId: 'autonomous-agent',
-        side: this.config.action,
+        userId: uid,
+        side: config.action,
         type: 'MARKET',
-        quantity: this.config.tradeAmount
+        quantity: config.tradeAmount
       });
 
-      console.log(`[rule-engine] trade executed in matching engine: ${fills.length} fill(s)`);
-
-      // Log to Hedera Consensus Service audit trail in the background
       try {
         const { logTradeToHederaHCS } = await import('./hederaClient.js');
         await logTradeToHederaHCS({
           tradeId: Date.now(),
-          symbol: this.config.assetPair,
-          side: this.config.action,
-          amount: this.config.tradeAmount,
+          symbol: config.assetPair,
+          side: config.action,
+          amount: config.tradeAmount,
           price: tick.price,
           status: 'EXECUTED',
           timestamp: Date.now()
@@ -112,10 +126,11 @@ export class RuleEngine {
       }
 
       return {
+        firebaseUid: uid,
         triggered: true,
         reason: txHash ? 'submitted on-chain and matched in orderbook' : 'matched in orderbook',
-        action: this.config.action,
-        amount: this.config.tradeAmount,
+        action: config.action,
+        amount: config.tradeAmount,
         price: tick.price,
         txHash,
         fillsCount: fills.length
@@ -124,15 +139,16 @@ export class RuleEngine {
       const errorMsg = (err as Error).message;
       console.error('[rule-engine] trade submission failed:', errorMsg);
       return {
+        firebaseUid: uid,
         triggered: true,
         reason: 'reverted on-chain',
-        action: this.config.action,
-        amount: this.config.tradeAmount,
+        action: config.action,
+        amount: config.tradeAmount,
         price: tick.price,
         error: errorMsg
       };
     } finally {
-      this.isProcessing = false;
+      this.inFlightUids.delete(uid);
     }
   }
 

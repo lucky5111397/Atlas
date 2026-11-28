@@ -4,6 +4,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { createChart, ColorType, IChartApi, ISeriesApi } from 'lightweight-charts';
 import { TrendingUp, TrendingDown, RefreshCw, BarChart2 } from 'lucide-react';
 import { BACKEND_HTTP_URL } from '../../lib/contractAddress';
+import { authFetch } from '../../lib/authFetch';
 
 interface BackpackChartProps {
   initialSymbol?: string;
@@ -51,7 +52,7 @@ export const BackpackChart: React.FC<BackpackChartProps> = ({
       try {
         let res = await fetch(`https://api.backpack.exchange/api/v1/ticker?symbol=${symbol}`);
         if (!res.ok) {
-          res = await fetch(`${BACKEND_HTTP_URL}/api/backpack/ticker?symbol=${symbol}`);
+          res = await authFetch(`${BACKEND_HTTP_URL}/api/backpack/ticker?symbol=${symbol}`);
         }
         if (res.ok) {
           const data = await res.json();
@@ -169,7 +170,7 @@ export const BackpackChart: React.FC<BackpackChartProps> = ({
           `https://api.backpack.exchange/api/v1/klines?symbol=${symbol}&interval=${timeframe}&startTime=${startTime}&endTime=${endTime}`
         );
         if (!res.ok) {
-          res = await fetch(
+          res = await authFetch(
             `${BACKEND_HTTP_URL}/api/backpack/klines?symbol=${symbol}&interval=${timeframe}&startTime=${startTime}&endTime=${endTime}`
           );
         }

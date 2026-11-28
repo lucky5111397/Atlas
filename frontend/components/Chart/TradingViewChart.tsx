@@ -16,6 +16,7 @@ import {
   BarChart2
 } from 'lucide-react';
 import { BACKEND_HTTP_URL } from '../../lib/contractAddress';
+import { authFetch } from '../../lib/authFetch';
 
 /**
  * Example class component as specified in the user request:
@@ -152,10 +153,10 @@ export const TradingViewChart: React.FC<TradingViewChartProps> = ({
     async function fetchBackpackData() {
       const startTime = performance.now();
       try {
-        // 1. Fetch live Ticker from Next.js proxy route (same-origin, zero CORS issues)
-        let tickerRes = await fetch(`/api/backpack/ticker?symbol=${bpSymbol}`).catch(() => null);
+        // 1. Fetch live Ticker from authenticated Next.js proxy route
+        let tickerRes = await authFetch(`/api/backpack/ticker?symbol=${bpSymbol}`).catch(() => null);
         if (!tickerRes || !tickerRes.ok) {
-          tickerRes = await fetch(`${BACKEND_HTTP_URL}/api/backpack/ticker?symbol=${bpSymbol}`).catch(() => null);
+          tickerRes = await authFetch(`${BACKEND_HTTP_URL}/api/backpack/ticker?symbol=${bpSymbol}`).catch(() => null);
         }
         if (!tickerRes || !tickerRes.ok) {
           tickerRes = await fetch(`https://api.backpack.exchange/api/v1/ticker?symbol=${bpSymbol}`).catch(() => null);
@@ -195,9 +196,9 @@ export const TradingViewChart: React.FC<TradingViewChartProps> = ({
         }
 
         // 2. Fetch live Trades from proxy
-        let tradesRes = await fetch(`/api/backpack/trades?symbol=${bpSymbol}&limit=8`).catch(() => null);
+        let tradesRes = await authFetch(`/api/backpack/trades?symbol=${bpSymbol}&limit=8`).catch(() => null);
         if (!tradesRes || !tradesRes.ok) {
-          tradesRes = await fetch(`${BACKEND_HTTP_URL}/api/backpack/trades?symbol=${bpSymbol}&limit=8`).catch(() => null);
+          tradesRes = await authFetch(`${BACKEND_HTTP_URL}/api/backpack/trades?symbol=${bpSymbol}&limit=8`).catch(() => null);
         }
         if (!tradesRes || !tradesRes.ok) {
           tradesRes = await fetch(`https://api.backpack.exchange/api/v1/trades?symbol=${bpSymbol}&limit=8`).catch(() => null);

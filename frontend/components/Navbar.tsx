@@ -4,6 +4,7 @@ import React, { useState } from 'react';
 import Link from 'next/link';
 import { Menu, X, Activity } from 'lucide-react';
 import { ConnectWalletButton } from './ConnectWalletButton';
+import { GoogleAuthButton, GoogleAuthNotice } from './GoogleAuthButton';
 
 export const Navbar: React.FC = () => {
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
@@ -38,11 +39,15 @@ export const Navbar: React.FC = () => {
           <Link href="/vault" className="hover:text-white transition">Escrow Vault</Link>
         </nav>
 
-        {/* Right Controls: EVM Live Status + Connect Wallet + Mobile Menu Toggle */}
-        <div className="flex items-center gap-3">
-          <div className="hidden lg:flex items-center gap-2 text-xs text-zinc-400 px-3 py-1.5 rounded-full bg-[#121316] border border-[#23252c] font-mono">
-            <Activity className="w-3.5 h-3.5 text-emerald-400 animate-pulse" />
+        {/* Right Controls: EVM Live Status + Google Auth + Connect Wallet + Mobile Menu Toggle */}
+        <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+          <div className="hidden lg:flex items-center gap-2 text-xs text-zinc-400 px-3 py-1.5 rounded-full bg-[#121316] border border-[#23252c] font-mono shrink-0">
+            <Activity aria-hidden="true" className="w-3.5 h-3.5 text-emerald-400 animate-pulse" />
             <span>EVM Live</span>
+          </div>
+
+          <div className="hidden sm:flex items-center min-w-0">
+            <GoogleAuthButton variant="desktop" />
           </div>
 
           {/* Connect Wallet */}
@@ -54,15 +59,22 @@ export const Navbar: React.FC = () => {
             onClick={() => setIsMobileMenuOpen(!isMobileMenuOpen)}
             className="md:hidden p-2 text-zinc-400 hover:text-white rounded-lg bg-[#121316] border border-[#23252c] transition"
             aria-label="Toggle navigation menu"
+            aria-expanded={isMobileMenuOpen}
           >
             {isMobileMenuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
           </button>
         </div>
       </div>
 
+      {/* Non-blocking Auth / Sync Status Alert */}
+      <GoogleAuthNotice />
+
       {/* Mobile Drawer Menu Overlay */}
       {isMobileMenuOpen && (
         <div className="md:hidden bg-[#0d0e12] border-b border-[#23252c] px-4 py-4 space-y-3 font-sans animate-in slide-in-from-top-2 duration-200">
+          <div className="sm:hidden pb-2 border-b border-[#23252c]">
+            <GoogleAuthButton variant="mobile" onAction={() => setIsMobileMenuOpen(false)} />
+          </div>
           <div className="flex flex-col space-y-2.5 text-sm font-medium text-zinc-300">
             <Link
               href="/terminal"

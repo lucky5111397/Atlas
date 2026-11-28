@@ -139,6 +139,16 @@ export const AGENT_VAULT_ABI = [
   }
 ] as const;
 
+const DEFAULT_AGENT_KEY: Hex = '0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d';
+const DEFAULT_OWNER_KEY: Hex = '0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80';
+
+function resolvePrivateKey(raw: string | undefined, fallback: Hex): Hex {
+  if (raw && /^0x[0-9a-fA-F]{64}$/.test(raw.trim())) {
+    return raw.trim() as Hex;
+  }
+  return fallback;
+}
+
 export class ContractClient {
   public publicClient: ReturnType<typeof createPublicClient>;
   public walletClient: ReturnType<typeof createWalletClient>;
@@ -151,14 +161,16 @@ export class ContractClient {
   constructor(
     vaultAddress?: string,
     rpcUrl: string = process.env.RPC_URL || 'http://127.0.0.1:8545',
-    agentPrivateKey: Hex = (process.env.AGENT_PRIVATE_KEY as Hex) ||
-      '0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d',
-    ownerPrivateKey: Hex = (process.env.OWNER_PRIVATE_KEY as Hex) ||
-      '0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80'
+    agentPrivateKey?: string,
+    ownerPrivateKey?: string
   ) {
     this.rpcUrl = rpcUrl;
-    this.agentAccount = privateKeyToAccount(agentPrivateKey);
-    this.ownerAccount = privateKeyToAccount(ownerPrivateKey);
+    this.agentAccount = privateKeyToAccount(
+      resolvePrivateKey(agentPrivateKey ?? process.env.AGENT_PRIVATE_KEY, DEFAULT_AGENT_KEY)
+    );
+    this.ownerAccount = privateKeyToAccount(
+      resolvePrivateKey(ownerPrivateKey ?? process.env.OWNER_PRIVATE_KEY, DEFAULT_OWNER_KEY)
+    );
     this.vaultAddress = (vaultAddress as Address) || (process.env.VAULT_ADDRESS as Address) || null;
 
     this.publicClient = createPublicClient({
@@ -229,6 +241,20 @@ export class ContractClient {
       abi: AGENT_VAULT_ABI,
       functionName: 'approveTrade',
       args: [BigInt(tradeId)],
+      account: this.ownerAccount,
+      chain: localhost
+    });
+    const receipt = await this.publicClient.waitForTransactionReceipt({ hash });
+    return { hash, receipt };
+  }
+
+  public async rejectTrade(tradeId: number | string, reason: string = 'Manually rejected by owner') {
+    if (!this.vaultAddress) throw new Error('Vault address not set');
+    const hash = await this.walletClient.writeContract({
+      address: this.vaultAddress,
+      abi: AGENT_VAULT_ABI,
+      functionName: 'rejectTrade',
+      args: [BigInt(tradeId), reason],
       account: this.ownerAccount,
       chain: localhost
     });

@@ -83,6 +83,8 @@ export default function VaultPage() {
       setIsKilled(true);
       setEscrowBalance(0);
       showToast('EMERGENCY KILL SWITCH: All funds returned to owner wallet!');
+    } else {
+      showToast('Failed to persist kill switch. Please retry.');
     }
     return ok;
   };
@@ -303,6 +305,7 @@ export default function VaultPage() {
                       onClick={async () => {
                         const ok = await approveTrade(trade.tradeId);
                         if (ok) showToast(`Approved trade #${trade.tradeId} on-chain!`);
+                        else showToast('Failed to persist trade approval. Please retry.');
                       }}
                       className="bg-emerald-600 hover:bg-emerald-500 text-white px-2.5 py-1 rounded text-[11px] font-semibold transition"
                     >
@@ -314,6 +317,7 @@ export default function VaultPage() {
                       onClick={async () => {
                         const ok = await rejectTrade(trade.tradeId);
                         if (ok) showToast(`Rejected trade #${trade.tradeId}`);
+                        else showToast('Failed to persist trade rejection. Please retry.');
                       }}
                       className="bg-rose-600/80 hover:bg-rose-600 text-white px-2.5 py-1 rounded text-[11px] font-semibold transition"
                     >

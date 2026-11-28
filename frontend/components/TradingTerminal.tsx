@@ -102,6 +102,8 @@ export const TradingTerminal: React.FC = () => {
     pendingTrades,
     currentPrice,
     agentConfig,
+    actionError,
+    refreshStatus,
     approveTrade,
     rejectTrade,
     triggerKillSwitch,
@@ -176,6 +178,8 @@ export const TradingTerminal: React.FC = () => {
     if (ok) {
       setIsKilled(true);
       showToast('EMERGENCY KILL-SWITCH TRIGGERED: 100% Escrow refunded to owner', 'error');
+    } else {
+      showToast(actionError || 'Failed to persist kill switch. Please retry.', 'error');
     }
     return ok;
   };
@@ -393,6 +397,7 @@ export const TradingTerminal: React.FC = () => {
                       onClick={async () => {
                         const ok = await approveTrade(t.tradeId);
                         if (ok) showToast(`Approved trade #${t.tradeId} on-chain!`, 'success');
+                        else showToast('Failed to save approval. Please retry.', 'error');
                       }}
                       className="bg-emerald-600 hover:bg-emerald-500 text-white font-semibold px-3 py-1 rounded text-xs transition shadow"
                     >
@@ -404,6 +409,7 @@ export const TradingTerminal: React.FC = () => {
                       onClick={async () => {
                         const ok = await rejectTrade(t.tradeId);
                         if (ok) showToast(`Rejected trade #${t.tradeId}`, 'warn');
+                        else showToast('Failed to save rejection. Please retry.', 'error');
                       }}
                       className="bg-rose-600/80 hover:bg-rose-600 text-white font-semibold px-3 py-1 rounded text-xs transition"
                     >
@@ -427,7 +433,7 @@ export const TradingTerminal: React.FC = () => {
               <div className="flex items-center gap-3 flex-wrap">
                 <div className="flex items-center gap-1.5 text-emerald-400 font-semibold text-[11px] bg-emerald-500/10 px-2 py-0.5 rounded border border-emerald-500/20">
                   <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-ping" />
-                  <span>NO-CODE AGENT: ACTIVE</span>
+                  <span>NO-CODE AGENT: {agentConfig?.active ? 'ACTIVE' : 'PAUSED'}</span>
                 </div>
                 <span className="text-zinc-600 hidden sm:inline">•</span>
                 <div className="flex items-center gap-1 text-zinc-300 text-[11px]">
@@ -659,8 +665,9 @@ export const TradingTerminal: React.FC = () => {
                 whileTap={{ scale: 0.96 }}
                 type="button"
                 onClick={async () => {
-                  await nudgePrice(-25);
-                  showToast('Price nudged -$25.00 in feed engine', 'info');
+                  const ok = await nudgePrice(-25);
+                  if (ok) showToast('Price nudged -$25.00 in feed engine', 'info');
+                  else showToast('Failed to nudge price. Please retry.', 'error');
                 }}
                 className="flex items-center justify-center gap-2 py-2.5 px-3 rounded-lg bg-console-elevated hover:bg-zinc-800 text-xs font-medium text-emerald-400 border border-console-border transition shadow-sm"
               >
@@ -673,8 +680,9 @@ export const TradingTerminal: React.FC = () => {
                 whileTap={{ scale: 0.96 }}
                 type="button"
                 onClick={async () => {
-                  await nudgePrice(+25);
-                  showToast('Price nudged +$25.00 in feed engine', 'info');
+                  const ok = await nudgePrice(+25);
+                  if (ok) showToast('Price nudged +$25.00 in feed engine', 'info');
+                  else showToast('Failed to nudge price. Please retry.', 'error');
                 }}
                 className="flex items-center justify-center gap-2 py-2.5 px-3 rounded-lg bg-console-elevated hover:bg-zinc-800 text-xs font-medium text-rose-400 border border-console-border transition shadow-sm"
               >
@@ -687,12 +695,13 @@ export const TradingTerminal: React.FC = () => {
                 whileTap={{ scale: 0.96 }}
                 type="button"
                 onClick={async () => {
-                  await simulateTrade({
+                  const ok = await simulateTrade({
                     amount: 0.4,
                     price: currentPrice,
                     status: 'EXECUTED'
                   });
-                  showToast('0.4 ETH Safe Trade executed & audited on-chain', 'success');
+                  if (ok) showToast('0.4 ETH Safe Trade executed & saved to MongoDB', 'success');
+                  else showToast('Failed to save trade record. Please retry.', 'error');
                 }}
                 className="flex items-center justify-center gap-2 py-2.5 px-3 rounded-lg bg-emerald-500/10 hover:bg-emerald-500/20 text-xs font-medium text-emerald-300 border border-emerald-500/30 transition shadow-sm"
               >
@@ -705,12 +714,13 @@ export const TradingTerminal: React.FC = () => {
                 whileTap={{ scale: 0.96 }}
                 type="button"
                 onClick={async () => {
-                  await simulateTrade({
+                  const ok = await simulateTrade({
                     amount: 0.8,
                     price: currentPrice,
                     status: 'PENDING_APPROVAL'
                   });
-                  showToast('0.8 ETH Trade exceeds 0.5 ETH cap — queued for approval', 'warn');
+                  if (ok) showToast('0.8 ETH Trade exceeds 0.5 ETH cap — queued for approval', 'warn');
+                  else showToast('Failed to queue trade record. Please retry.', 'error');
                 }}
                 className="flex items-center justify-center gap-2 py-2.5 px-3 rounded-lg bg-amber-600/10 hover:bg-amber-600/20 text-xs font-medium text-amber-300 border border-amber-500/30 transition shadow-sm"
               >
@@ -723,13 +733,14 @@ export const TradingTerminal: React.FC = () => {
                 whileTap={{ scale: 0.96 }}
                 type="button"
                 onClick={async () => {
-                  await simulateTrade({
+                  const ok = await simulateTrade({
                     amount: 3.5,
                     price: currentPrice,
                     status: 'REJECTED',
                     reason: 'Exceeds single trade cap (1.5 ETH)'
                   });
-                  showToast('3.5 ETH Order blocked by EVM: exceeds 1.5 ETH trade ceiling', 'error');
+                  if (ok) showToast('3.5 ETH Order blocked by EVM: exceeds 1.5 ETH trade ceiling', 'error');
+                  else showToast('Failed to save rejected trade record. Please retry.', 'error');
                 }}
                 className="flex items-center justify-center gap-2 py-2.5 px-3 rounded-lg bg-rose-600/10 hover:bg-rose-600/20 text-xs font-medium text-rose-300 border border-rose-500/30 transition shadow-sm"
               >
@@ -858,7 +869,8 @@ export const TradingTerminal: React.FC = () => {
                 currentPrice={displayPrice}
                 onClose={() => setIsRulesModalOpen(false)}
                 onSaveSuccess={() => {
-                  showToast('Strategy updated and compiled for Terminal engine', 'success');
+                  void refreshStatus();
+                  showToast('Strategy saved to MongoDB and compiled for Terminal engine', 'success');
                 }}
               />
             </motion.div>

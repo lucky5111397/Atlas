@@ -2,6 +2,8 @@
 
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { BACKEND_WS_URL, BACKEND_HTTP_URL } from '../lib/contractAddress';
+import { authFetch } from '../lib/authFetch';
+import { useAuth } from '../context/AuthContext';
 import type { TradeEventPayload, AgentConfig } from '../../shared/types/agentConfig';
 
 export interface ContractEventsState {
@@ -11,66 +13,99 @@ export interface ContractEventsState {
   priceSource: 'live' | 'mock';
   isConnected: boolean;
   agentConfig: AgentConfig | null;
+  actionError: string | null;
+  clearActionError: () => void;
+  refreshStatus: () => Promise<void>;
   approveTrade: (tradeId: string) => Promise<boolean>;
   rejectTrade: (tradeId: string) => Promise<boolean>;
   triggerKillSwitch: () => Promise<boolean>;
-  nudgePrice: (delta: number) => Promise<void>;
-  simulateTrade: (params: { amount: number; price: number; status?: string; reason?: string }) => Promise<void>;
+  nudgePrice: (delta: number) => Promise<boolean>;
+  simulateTrade: (params: { amount: number; price: number; status?: string; reason?: string }) => Promise<boolean>;
 }
 
 export function useContractEvents(): ContractEventsState {
+  const { user, getIdToken } = useAuth();
   const [events, setEvents] = useState<TradeEventPayload[]>([]);
   const [currentPrice, setCurrentPrice] = useState<number>(3045.0);
   const [priceSource, setPriceSource] = useState<'live' | 'mock'>('live');
   const [isConnected, setIsConnected] = useState<boolean>(false);
   const [agentConfig, setAgentConfig] = useState<AgentConfig | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
 
   // Derive pending approvals
   const pendingTrades = events.filter((e) => e.status === 'PENDING_APPROVAL');
 
+  const clearActionError = useCallback(() => {
+    setActionError(null);
+  }, []);
+
   const fetchInitialStatus = useCallback(async () => {
+    if (!user) return;
     try {
-      const res = await fetch(`${BACKEND_HTTP_URL}/api/status`);
+      const [res, eventsRes] = await Promise.all([
+        authFetch(`${BACKEND_HTTP_URL}/api/status`),
+        authFetch(`${BACKEND_HTTP_URL}/api/events`)
+      ]);
+
       if (res.ok) {
         const data = await res.json();
         if (data.currentPrice) setCurrentPrice(data.currentPrice);
         if (data.config) setAgentConfig(data.config);
       }
-      const eventsRes = await fetch(`${BACKEND_HTTP_URL}/api/events`);
       if (eventsRes.ok) {
         const data = await eventsRes.json();
         if (Array.isArray(data.events)) setEvents(data.events);
       }
     } catch {
-      // Backend may not be started yet; graceful fallback
+      // Handled gracefully
     }
-  }, []);
+  }, [user]);
 
   useEffect(() => {
-    fetchInitialStatus();
+    if (!user) {
+      setEvents([]);
+      setAgentConfig(null);
+      setIsConnected(false);
+      setActionError(null);
+      if (wsRef.current) {
+        wsRef.current.close();
+        wsRef.current = null;
+      }
+      return;
+    }
+
+    let isMounted = true;
+    void fetchInitialStatus();
 
     let reconnectTimer: NodeJS.Timeout;
 
-    function connect() {
+    async function connect() {
+      if (!isMounted || !user) return;
       try {
+        const token = await getIdToken();
+        if (!token || !isMounted) return;
+
         const ws = new WebSocket(BACKEND_WS_URL);
         wsRef.current = ws;
 
         ws.onopen = () => {
-          setIsConnected(true);
+          ws.send(JSON.stringify({ type: 'AUTH', token }));
         };
 
         ws.onmessage = (event) => {
+          if (!isMounted) return;
           try {
             const msg = JSON.parse(event.data);
-            if (msg.type === 'PRICE_TICK') {
+            if (msg.type === 'AUTH_OK') {
+              setIsConnected(true);
+            } else if (msg.type === 'PRICE_TICK') {
               setCurrentPrice(msg.data.price);
               setPriceSource(msg.data.source);
             } else if (msg.type === 'TRADE_EVENT') {
               setEvents((prev) => [msg.data, ...prev.filter((e) => e.tradeId !== msg.data.tradeId)]);
             } else if (msg.type === 'EVENT_HISTORY') {
-              setEvents(msg.data);
+              setEvents(Array.isArray(msg.data) ? msg.data : []);
             } else if (msg.type === 'CONFIG_UPDATED') {
               setAgentConfig(msg.data);
             }
@@ -79,124 +114,166 @@ export function useContractEvents(): ContractEventsState {
           }
         };
 
-        ws.onclose = () => {
+        ws.onclose = (ev) => {
+          if (!isMounted) return;
           setIsConnected(false);
-          reconnectTimer = setTimeout(connect, 3000);
+          if (ev.code !== 4001) {
+            reconnectTimer = setTimeout(() => void connect(), 3000);
+          }
         };
 
         ws.onerror = () => {
           ws.close();
         };
       } catch {
-        reconnectTimer = setTimeout(connect, 3000);
+        if (isMounted) {
+          reconnectTimer = setTimeout(() => void connect(), 3000);
+        }
       }
     }
 
-    connect();
+    void connect();
 
     return () => {
+      isMounted = false;
       clearTimeout(reconnectTimer);
-      if (wsRef.current) wsRef.current.close();
+      if (wsRef.current) {
+        wsRef.current.close();
+        wsRef.current = null;
+      }
     };
-  }, [fetchInitialStatus]);
+  }, [user, getIdToken, fetchInitialStatus]);
 
   const approveTrade = async (tradeId: string): Promise<boolean> => {
+    setActionError(null);
+    const existing = events.find((e) => e.tradeId === tradeId);
     try {
-      await fetch(`${BACKEND_HTTP_URL}/api/trade/approve`, {
+      const res = await authFetch(`${BACKEND_HTTP_URL}/api/trade/approve`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ tradeId })
       });
-      const approvedEvent: TradeEventPayload = {
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setActionError(json.error || 'Failed to persist trade approval. Please retry.');
+        return false;
+      }
+      const approvedEvent: TradeEventPayload = json.event || {
         tradeId,
         timestamp: Date.now(),
         status: 'APPROVED',
-        asset: 'ETH/USDC',
-        action: 'BUY',
-        amount: 0.8,
-        price: currentPrice,
-        txHash: '0x' + Array.from({ length: 64 }, () => Math.floor(Math.random() * 16).toString(16)).join('')
+        asset: existing?.asset || 'ETH/USDC',
+        action: existing?.action || 'BUY',
+        amount: existing?.amount || 0.8,
+        price: existing?.price || currentPrice,
+        txHash: json.txHash
       };
       setEvents((prev) => [approvedEvent, ...prev.filter((e) => e.tradeId !== tradeId)]);
       return true;
     } catch {
+      setActionError('Unable to reach server to approve trade. Please retry.');
       return false;
     }
   };
 
   const rejectTrade = async (tradeId: string): Promise<boolean> => {
+    setActionError(null);
+    const existing = events.find((e) => e.tradeId === tradeId);
     try {
-      const rejectedEvent: TradeEventPayload = {
+      const res = await authFetch(`${BACKEND_HTTP_URL}/api/trade/reject`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ tradeId, reason: 'Manually rejected by owner' })
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setActionError(json.error || 'Failed to persist trade rejection. Please retry.');
+        return false;
+      }
+      const rejectedEvent: TradeEventPayload = json.event || {
         tradeId,
         timestamp: Date.now(),
         status: 'REJECTED',
-        asset: 'ETH/USDC',
-        action: 'BUY',
-        amount: 0.8,
-        price: currentPrice,
+        asset: existing?.asset || 'ETH/USDC',
+        action: existing?.action || 'BUY',
+        amount: existing?.amount || 0.8,
+        price: existing?.price || currentPrice,
         reason: 'Manually rejected by owner'
       };
       setEvents((prev) => [rejectedEvent, ...prev.filter((e) => e.tradeId !== tradeId)]);
       return true;
     } catch {
+      setActionError('Unable to reach server to reject trade. Please retry.');
       return false;
     }
   };
 
   const triggerKillSwitch = async (): Promise<boolean> => {
+    setActionError(null);
     try {
-      await fetch(`${BACKEND_HTTP_URL}/api/kill-switch`, {
+      const res = await authFetch(`${BACKEND_HTTP_URL}/api/kill-switch`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' }
       });
-      const killEvent: TradeEventPayload = {
-        tradeId: 'KILL',
-        timestamp: Date.now(),
-        status: 'KILLED',
-        asset: 'ETH/USDC',
-        action: 'BUY',
-        amount: 5.0,
-        price: 0,
-        reason: 'Emergency kill-switch executed. All operations halted and funds returned.'
-      };
-      setEvents((prev) => [killEvent, ...prev]);
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setActionError(json.error || 'Failed to persist kill switch state. Please retry.');
+        return false;
+      }
+      if (json.event) {
+        setEvents((prev) => [json.event, ...prev.filter((e) => e.tradeId !== json.event.tradeId)]);
+      }
       return true;
     } catch {
+      setActionError('Unable to reach server for kill switch. Please retry.');
       return false;
     }
   };
 
-  const nudgePrice = async (delta: number) => {
+  const nudgePrice = async (delta: number): Promise<boolean> => {
+    setActionError(null);
     try {
-      await fetch(`${BACKEND_HTTP_URL}/api/price/nudge`, {
+      const res = await authFetch(`${BACKEND_HTTP_URL}/api/price/nudge`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ delta })
       });
+      if (!res.ok) {
+        setActionError('Failed to update price feed. Please retry.');
+        return false;
+      }
+      return true;
     } catch {
-      setCurrentPrice((p) => Number((p + delta).toFixed(2)));
+      setActionError('Unable to reach server to nudge price.');
+      return false;
     }
   };
 
-  const simulateTrade = async (params: { amount: number; price: number; status?: string; reason?: string }) => {
+  const simulateTrade = async (params: {
+    amount: number;
+    price: number;
+    status?: string;
+    reason?: string;
+  }): Promise<boolean> => {
+    setActionError(null);
     try {
-      await fetch(`${BACKEND_HTTP_URL}/api/simulate-trade`, {
+      const res = await authFetch(`${BACKEND_HTTP_URL}/api/simulate-trade`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(params)
       });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setActionError(json.error || 'Failed to save trade record. Please retry.');
+        return false;
+      }
+      if (json.event) {
+        setEvents((prev) => [json.event, ...prev.filter((e) => e.tradeId !== json.event.tradeId)]);
+      }
+      return true;
     } catch {
-      const localEvent: TradeEventPayload = {
-        tradeId: `DEMO-${Date.now().toString().slice(-4)}`,
-        timestamp: Date.now(),
-        status: (params.status || 'EXECUTED') as any,
-        asset: 'ETH/USDC',
-        action: 'BUY',
-        amount: params.amount,
-        price: params.price,
-        reason: params.reason
-      };
-      setEvents((prev) => [localEvent, ...prev]);
+      setActionError('Unable to reach server to save trade record. Please retry.');
+      return false;
     }
   };
 
@@ -207,6 +284,9 @@ export function useContractEvents(): ContractEventsState {
     priceSource,
     isConnected,
     agentConfig,
+    actionError,
+    clearActionError,
+    refreshStatus: fetchInitialStatus,
     approveTrade,
     rejectTrade,
     triggerKillSwitch,

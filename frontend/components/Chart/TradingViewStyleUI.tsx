@@ -6,6 +6,7 @@ import {
   Magnet, Eraser, Settings, Maximize2, Activity, X, Check, RefreshCw
 } from 'lucide-react';
 import { BACKEND_HTTP_URL } from '../../lib/contractAddress';
+import { authFetch } from '../../lib/authFetch';
 
 /* ------------------------------------------------------------------ */
 /* Design tokens - Obsidian Neutral Dark Theme (Zero Bluish Elements) */
@@ -234,7 +235,7 @@ export default function TradingViewStyleUI({
         `https://api.backpack.exchange/api/v1/klines?symbol=${symbol.backpackSymbol}&interval=${iv}&startTime=${startTime}&endTime=${endTime}`
       );
       if (!res.ok) {
-        res = await fetch(
+        res = await authFetch(
           `${BACKEND_HTTP_URL}/api/backpack/klines?symbol=${symbol.backpackSymbol}&interval=${iv}&startTime=${startTime}&endTime=${endTime}`
         );
       }

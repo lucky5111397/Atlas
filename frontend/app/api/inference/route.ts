@@ -1,7 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { HEDERA_CONFIG } from '@/lib/hederaConfig';
+import { requireServerFirebaseAuth } from '@/lib/verifyServerAuth';
 
 export async function POST(req: NextRequest) {
+  const authError = await requireServerFirebaseAuth(req);
+  if (authError) return authError;
   const paymentProof = req.headers.get('x-402-payment-proof');
 
   // If no micropayment proof attached, respond with HTTP 402 Payment Required

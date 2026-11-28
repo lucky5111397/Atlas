@@ -38,6 +38,11 @@ export class MatchingEngine extends EventEmitter {
     return this.trades.slice(-limit).reverse();
   }
 
+  public getOrderById(orderId: string): Order | undefined {
+    const order = this.orders.get(orderId);
+    return order ? { ...order } : undefined;
+  }
+
   public createOrder(params: CreateOrderParams): { order: Order; fills: TradeFill[] } {
     const side = params.side;
     const type: OrderType = params.type || 'LIMIT';
