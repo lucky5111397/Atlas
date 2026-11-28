@@ -1,0 +1,345 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    --font-mono: 'JetBrains Mono', 'Fira Code', 'Space Mono', monospace;
+    --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+    --expo-canvas: #0b0c0e;
+    --expo-surface: #121316;
+    --expo-surface-elevated: #1a1b20;
+    --expo-border: #23252c;
+    --expo-blue: #0d74ce;
+    --expo-cyan: #47c2ff;
+    --expo-emerald: #16a34a;
+    --expo-rose: #e11d48;
+  }
+
+  body {
+    @apply antialiased selection:bg-blue-500/20 selection:text-blue-400 min-h-screen;
+    font-family: var(--font-sans);
+    background-color: var(--expo-canvas);
+    color: #f3f4f6;
+  }
+}
+
+/* Custom scrollbar matching dark console */
+::-webkit-scrollbar {
+  width: 4px;
+  height: 4px;
+}
+
+::-webkit-scrollbar-track {
+  background: #09090b;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #2a2a35;
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #ff7759;
+}
+
+/* Cohere Design System Components (from DESIGN.md) */
+
+/* button-primary: Near-black or crisp white pill CTA, 32px pill radius, 12px 24px padding */
+.cohere-btn-primary {
+  background-color: #ffffff;
+  color: #17171c;
+  border-radius: 32px;
+  padding: 10px 22px;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1.71;
+  letter-spacing: 0;
+  transition: all 0.18s ease;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+
+.cohere-btn-primary:hover {
+  background-color: #eeece7;
+  transform: translateY(-1px);
+}
+
+.cohere-btn-primary:active {
+  transform: translateY(0);
+}
+
+/* button-secondary: Text-only action link, rule-aligned with underline hover */
+.cohere-btn-secondary {
+  background-color: transparent;
+  color: #ffffff;
+  padding: 8px 0;
+  font-size: 14px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  text-decoration: underline;
+  text-underline-offset: 4px;
+  transition: color 0.15s ease;
+}
+
+.cohere-btn-secondary:hover {
+  color: #ff7759;
+}
+
+/* button-pill-outline: Outlined pill control with transparent fill, 1px border, 30px radius */
+.cohere-btn-outline {
+  background-color: transparent;
+  color: #ffffff;
+  border: 1px solid #2a2a35;
+  border-radius: 30px;
+  padding: 6px 14px;
+  font-size: 13px;
+  font-weight: 400;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  transition: all 0.15s ease;
+}
+
+.cohere-btn-outline:hover {
+  border-color: #ff7759;
+  color: #ff7759;
+  background-color: rgba(255, 119, 89, 0.05);
+}
+
+/* blog-filter-chip: Coral taxonomy chip (DESIGN.md) */
+.cohere-chip-coral {
+  border: 1px solid rgba(255, 119, 89, 0.4);
+  color: #ff7759;
+  background-color: rgba(255, 119, 89, 0.08);
+  border-radius: 8px;
+  padding: 4px 10px;
+  font-size: 11px;
+  font-family: var(--font-mono);
+  text-transform: uppercase;
+  letter-spacing: 0.28px;
+  transition: all 0.15s ease;
+}
+
+.cohere-chip-coral:hover {
+  background-color: rgba(255, 119, 89, 0.18);
+  border-color: #ff7759;
+}
+
+.cohere-chip-coral-active {
+  background-color: #ff7759;
+  color: #17171c;
+  font-weight: 600;
+  border-color: #ff7759;
+}
+
+/* announcement-bar: 36px tall, black #000000 with microcopy (DESIGN.md) */
+.cohere-announcement-bar {
+  background-color: rgba(0, 0, 0, 0.45);
+  color: #ffffff;
+  height: 36px;
+  font-size: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 16px;
+  backdrop-filter: blur(8px);
+}
+
+/* agent-console-card: Deep console card (DESIGN.md) */
+.cohere-card-console {
+  background-color: #17171c;
+  border: 1px solid #2a2a35;
+  border-radius: 16px;
+}
+
+.cohere-card-console-elevated {
+  background-color: #1f1f26;
+  border: 1px solid #363645;
+  border-radius: 16px;
+}
+
+/* dark-feature-band: Deep enterprise green (#003c33) & Dark Navy (#071829) */
+.cohere-band-green {
+  background-color: #003c33;
+  color: #ffffff;
+  border: 1px solid rgba(237, 252, 233, 0.15);
+  border-radius: 22px;
+}
+
+.cohere-band-navy {
+  background-color: #071829;
+  color: #ffffff;
+  border: 1px solid rgba(241, 245, 255, 0.15);
+  border-radius: 22px;
+}
+
+/* product-card: Soft stone warm neutral card (DESIGN.md) */
+.cohere-card-stone {
+  background-color: #eeece7;
+  color: #17171c;
+  border-radius: 16px;
+}
+
+/* Backward compatibility classes mapped to Cohere tokens */
+.framer-card {
+  background-color: #17171c;
+  border: 1px solid #2a2a35;
+  border-radius: 16px;
+}
+
+.framer-card-featured {
+  background-color: #1f1f26;
+  border: 1px solid #363645;
+  border-radius: 16px;
+}
+
+.framer-btn-primary {
+  @apply cohere-btn-primary;
+}
+
+.framer-btn-secondary {
+  background-color: #1f1f26;
+  color: #ffffff;
+  border: 1px solid #2a2a35;
+  border-radius: 30px;
+  padding: 8px 16px;
+  font-size: 13px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  transition: all 0.15s ease;
+}
+
+.framer-btn-secondary:hover {
+  background-color: #272732;
+  border-color: #363645;
+}
+
+.framer-btn-translucent {
+  @apply cohere-btn-outline;
+}
+
+.glass-panel {
+  background-color: #17171c;
+  border: 1px solid #2a2a35;
+  border-radius: 16px;
+}
+
+.glass-panel-elevated {
+  background-color: #1f1f26;
+  border: 1px solid #363645;
+  border-radius: 16px;
+}
+
+.framer-spotlight-violet {
+  background: radial-gradient(circle at 100% 0%, rgba(24, 99, 220, 0.25) 0%, rgba(23, 23, 28, 0.98) 75%), #17171c;
+  border: 1px solid rgba(24, 99, 220, 0.3);
+  border-radius: 22px;
+}
+
+.framer-spotlight-magenta {
+  background: radial-gradient(circle at 100% 0%, rgba(0, 60, 51, 0.4) 0%, rgba(23, 23, 28, 0.98) 75%), #17171c;
+  border: 1px solid rgba(0, 60, 51, 0.45);
+  border-radius: 22px;
+}
+
+.framer-spotlight-orange {
+  background: radial-gradient(circle at 100% 0%, rgba(255, 119, 89, 0.3) 0%, rgba(23, 23, 28, 0.98) 75%), #17171c;
+  border: 1px solid rgba(255, 119, 89, 0.35);
+  border-radius: 22px;
+}
+
+/* Custom Web3 & Quantum Hero Animations */
+@keyframes spinSlow {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes spinReverseSlow {
+  from {
+    transform: rotate(360deg);
+  }
+  to {
+    transform: rotate(0deg);
+  }
+}
+
+@keyframes pulseGlow {
+  0%, 100% {
+    opacity: 0.45;
+    transform: scale(0.98);
+  }
+  50% {
+    opacity: 0.8;
+    transform: scale(1.03);
+  }
+}
+
+@keyframes floatGentle {
+  0%, 100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-6px);
+  }
+}
+
+@keyframes fadeInUp {
+  from {
+    opacity: 0;
+    transform: translateY(18px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-spin-ultra-slow {
+  animation: spinSlow 50s linear infinite;
+}
+
+.animate-spin-reverse-slow {
+  animation: spinReverseSlow 60s linear infinite;
+}
+
+.animate-pulse-glow {
+  animation: pulseGlow 5s ease-in-out infinite;
+}
+
+.animate-float {
+  animation: floatGentle 4s ease-in-out infinite;
+}
+
+.animate-fade-in-up {
+  animation: fadeInUp 0.7s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animation-delay-100 {
+  animation-delay: 100ms;
+}
+
+.animation-delay-200 {
+  animation-delay: 200ms;
+}
+
+.animation-delay-300 {
+  animation-delay: 300ms;
+}
+
+.animation-delay-400 {
+  animation-delay: 400ms;
+}
+
