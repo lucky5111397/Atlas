@@ -85,24 +85,24 @@ export const BackpackChart: React.FC<BackpackChartProps> = ({
 
     const chart = createChart(chartContainerRef.current, {
       layout: {
-        background: { type: ColorType.Solid, color: '#09090b' },
-        textColor: '#a1a1aa',
+        background: { type: ColorType.Solid, color: '#fffdf9' },
+        textColor: '#57534e',
         fontSize: 11,
         fontFamily: 'monospace'
       },
       grid: {
-        vertLines: { color: 'rgba(39, 39, 42, 0.35)' },
-        horzLines: { color: 'rgba(39, 39, 42, 0.35)' }
+        vertLines: { color: 'rgba(228, 221, 208, 0.85)' },
+        horzLines: { color: 'rgba(228, 221, 208, 0.85)' }
       },
       width: chartContainerRef.current.clientWidth,
       height: height - 60,
       timeScale: {
         timeVisible: true,
         secondsVisible: false,
-        borderColor: '#27272a'
+        borderColor: '#e4ddd0'
       },
       rightPriceScale: {
-        borderColor: '#27272a'
+        borderColor: '#e4ddd0'
       }
     });
 
@@ -115,7 +115,7 @@ export const BackpackChart: React.FC<BackpackChartProps> = ({
     });
 
     const volumeSeries = chart.addHistogramSeries({
-      color: '#3f3f46',
+      color: '#d5cbb9',
       priceFormat: {
         type: 'volume'
       },
@@ -238,20 +238,20 @@ export const BackpackChart: React.FC<BackpackChartProps> = ({
   const isPositive = priceChangeNum >= 0;
 
   return (
-    <div className="relative w-full rounded-xl overflow-hidden bg-[#09090b] border border-border/70 flex flex-col">
+    <div className="relative w-full rounded-xl overflow-hidden bg-[#fffdf9] border border-stone-200 flex flex-col shadow-sm">
       {/* Top Header Bar */}
-      <div className="flex flex-wrap items-center justify-between px-3.5 py-2.5 bg-surface/90 border-b border-border/60 text-xs font-mono gap-2">
+      <div className="flex flex-wrap items-center justify-between px-3.5 py-2.5 bg-[#faf6ef] border-b border-stone-200 text-xs font-mono gap-2">
         <div className="flex items-center gap-3 flex-wrap">
           <div className="flex items-center gap-1.5">
-            <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-            <span className="font-bold text-white tracking-wider">Backpack Exchange Candlestick</span>
+            <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+            <span className="font-bold text-stone-900 tracking-wider">Backpack Exchange Candlestick</span>
           </div>
 
           {/* Symbol Selector */}
           <select
             value={symbol}
             onChange={(e) => setSymbol(e.target.value)}
-            className="bg-surface-elevated border border-border/60 rounded px-2 py-0.5 text-zinc-200 text-xs focus:outline-none focus:ring-1 focus:ring-zinc-500 font-semibold"
+            className="bg-[#fffdf9] border border-stone-200 rounded px-2 py-0.5 text-stone-900 text-xs focus:outline-none focus:ring-1 focus:ring-[#d95338] font-semibold"
           >
             <option value="ETH_USDC">ETH / USDC</option>
             <option value="SOL_USDC">SOL / USDC</option>
@@ -263,10 +263,10 @@ export const BackpackChart: React.FC<BackpackChartProps> = ({
           {/* Live Price from Backpack */}
           {ticker && (
             <div className="flex items-baseline gap-2">
-              <span className="text-base font-bold text-white font-mono">
+              <span className="text-base font-bold text-stone-900 font-mono">
                 ${parseFloat(ticker.lastPrice).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
               </span>
-              <span className={`flex items-center text-[11px] font-semibold font-mono ${isPositive ? 'text-emerald-400' : 'text-rose-400'}`}>
+              <span className={`flex items-center text-[11px] font-semibold font-mono ${isPositive ? 'text-emerald-600' : 'text-rose-600'}`}>
                 {isPositive ? <TrendingUp className="w-3 h-3 mr-0.5" /> : <TrendingDown className="w-3 h-3 mr-0.5" />}
                 {isPositive ? '+' : ''}{priceChangeNum.toFixed(2)}%
               </span>
@@ -275,17 +275,17 @@ export const BackpackChart: React.FC<BackpackChartProps> = ({
 
           {/* Hover OHLC Values */}
           {hoveredOHLC ? (
-            <div className="hidden lg:flex items-center gap-2 text-[11px] font-mono text-zinc-400 border-l border-border/60 pl-3">
-              <span>O: <strong className={hoveredOHLC.close >= hoveredOHLC.open ? 'text-emerald-400' : 'text-rose-400'}>${hoveredOHLC.open.toFixed(2)}</strong></span>
-              <span>H: <strong className="text-zinc-200">${hoveredOHLC.high.toFixed(2)}</strong></span>
-              <span>L: <strong className="text-zinc-200">${hoveredOHLC.low.toFixed(2)}</strong></span>
-              <span>C: <strong className={hoveredOHLC.close >= hoveredOHLC.open ? 'text-emerald-400' : 'text-rose-400'}>${hoveredOHLC.close.toFixed(2)}</strong></span>
+            <div className="hidden lg:flex items-center gap-2 text-[11px] font-mono text-stone-600 border-l border-stone-200 pl-3">
+              <span>O: <strong className={hoveredOHLC.close >= hoveredOHLC.open ? 'text-emerald-600' : 'text-rose-600'}>${hoveredOHLC.open.toFixed(2)}</strong></span>
+              <span>H: <strong className="text-stone-900">${hoveredOHLC.high.toFixed(2)}</strong></span>
+              <span>L: <strong className="text-stone-900">${hoveredOHLC.low.toFixed(2)}</strong></span>
+              <span>C: <strong className={hoveredOHLC.close >= hoveredOHLC.open ? 'text-emerald-600' : 'text-rose-600'}>${hoveredOHLC.close.toFixed(2)}</strong></span>
               {hoveredOHLC.volume !== undefined && (
-                <span>Vol: <strong className="text-zinc-300">{hoveredOHLC.volume.toFixed(2)}</strong></span>
+                <span>Vol: <strong className="text-stone-900">{hoveredOHLC.volume.toFixed(2)}</strong></span>
               )}
             </div>
           ) : (
-            <div className="hidden xl:flex items-center gap-1.5 text-[10px] text-zinc-500 font-mono border-l border-border/60 pl-3">
+            <div className="hidden xl:flex items-center gap-1.5 text-[10px] text-stone-500 font-mono border-l border-stone-200 pl-3">
               <BarChart2 className="w-3 h-3" />
               <span>Hover candles for OHLC</span>
             </div>
@@ -293,7 +293,7 @@ export const BackpackChart: React.FC<BackpackChartProps> = ({
         </div>
 
         {/* Interval Toggles */}
-        <div className="flex items-center gap-1 bg-surface-elevated/70 p-0.5 rounded-lg border border-border/50 text-[11px]">
+        <div className="flex items-center gap-1 bg-[#f3ede3] p-0.5 rounded-lg border border-stone-200 text-[11px]">
           {(['1m', '15m', '1h', '1d'] as const).map((iv) => (
             <button
               key={iv}
@@ -301,8 +301,8 @@ export const BackpackChart: React.FC<BackpackChartProps> = ({
               onClick={() => setTimeframe(iv)}
               className={`px-2 py-0.5 rounded uppercase transition font-mono ${
                 timeframe === iv
-                  ? 'bg-zinc-200 text-zinc-950 font-bold shadow-sm'
-                  : 'text-zinc-400 hover:text-zinc-200'
+                  ? 'bg-stone-900 text-[#fffdf9] font-bold shadow-sm'
+                  : 'text-stone-600 hover:text-stone-900'
               }`}
             >
               {iv}
@@ -314,8 +314,8 @@ export const BackpackChart: React.FC<BackpackChartProps> = ({
       {/* Chart Canvas */}
       <div className="relative w-full" style={{ height: height - 60 }}>
         {isLoading && (
-          <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 bg-[#09090b]/80 backdrop-blur-sm text-xs font-mono text-zinc-400">
-            <RefreshCw className="w-5 h-5 text-emerald-400 animate-spin" />
+          <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 bg-[#fffdf9]/80 backdrop-blur-sm text-xs font-mono text-stone-600">
+            <RefreshCw className="w-5 h-5 text-emerald-600 animate-spin" />
             <span>Streaming Backpack Candlestick Klines...</span>
           </div>
         )}
@@ -324,17 +324,17 @@ export const BackpackChart: React.FC<BackpackChartProps> = ({
 
       {/* Footer Stats from Backpack */}
       {ticker && (
-        <div className="flex items-center justify-between px-3.5 py-1.5 border-t border-border/50 bg-surface/50 text-[11px] font-mono text-zinc-400">
+        <div className="flex items-center justify-between px-3.5 py-1.5 border-t border-stone-200 bg-[#faf6ef] text-[11px] font-mono text-stone-600">
           <div className="flex items-center gap-4 flex-wrap">
-            <span>24h High: <strong className="text-zinc-200">${parseFloat(ticker.high).toLocaleString(undefined, { minimumFractionDigits: 2 })}</strong></span>
-            <span>24h Low: <strong className="text-zinc-200">${parseFloat(ticker.low).toLocaleString(undefined, { minimumFractionDigits: 2 })}</strong></span>
-            <span>24h Volume: <strong className="text-zinc-200">{parseFloat(ticker.volume).toLocaleString(undefined, { maximumFractionDigits: 1 })}</strong></span>
+            <span>24h High: <strong className="text-stone-900">${parseFloat(ticker.high).toLocaleString(undefined, { minimumFractionDigits: 2 })}</strong></span>
+            <span>24h Low: <strong className="text-stone-900">${parseFloat(ticker.low).toLocaleString(undefined, { minimumFractionDigits: 2 })}</strong></span>
+            <span>24h Volume: <strong className="text-stone-900">{parseFloat(ticker.volume).toLocaleString(undefined, { maximumFractionDigits: 1 })}</strong></span>
             {ticker.trades && (
-              <span>Trades: <strong className="text-zinc-200">{Number(ticker.trades).toLocaleString()}</strong></span>
+              <span>Trades: <strong className="text-stone-900">{Number(ticker.trades).toLocaleString()}</strong></span>
             )}
           </div>
-          <span className="text-emerald-400 flex items-center gap-1">
-            <span className="w-1.5 h-1.5 rounded-full bg-emerald-400"></span>
+          <span className="text-emerald-600 flex items-center gap-1">
+            <span className="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
             Direct DEX API Stream
           </span>
         </div>

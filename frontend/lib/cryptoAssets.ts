@@ -123,7 +123,7 @@ export const CRYPTO_ASSETS: CryptoAsset[] = [
     bpSymbol: 'RENDER_USDC',
     unit: 'RENDER',
     badge: 'AI COMPUTE',
-    defaultPrice: 5.60
+    defaultPrice: 5.6
   },
   {
     id: 'LINK',
@@ -133,7 +133,7 @@ export const CRYPTO_ASSETS: CryptoAsset[] = [
     bpSymbol: 'LINK_USDC',
     unit: 'LINK',
     badge: 'ORACLE DEFI',
-    defaultPrice: 11.20
+    defaultPrice: 11.2
   },
   {
     id: 'UNI',
@@ -143,7 +143,7 @@ export const CRYPTO_ASSETS: CryptoAsset[] = [
     bpSymbol: 'UNI_USDC',
     unit: 'UNI',
     badge: 'AMM DEFI',
-    defaultPrice: 7.40
+    defaultPrice: 7.4
   },
   {
     id: 'JUP',
@@ -156,6 +156,41 @@ export const CRYPTO_ASSETS: CryptoAsset[] = [
     defaultPrice: 0.85
   }
 ];
+
+export const BACKPACK_NATIVE_SYMBOLS = new Set<string>([
+  'ETH_USDC',
+  'BTC_USDC',
+  'SOL_USDC',
+  'SUI_USDC',
+  'STRK_USDC',
+  'POL_USDC',
+  'RENDER_USDC',
+  'LINK_USDC',
+  'UNI_USDC',
+  'JUP_USDC'
+]);
+
+export function isBackpackSupportedSymbol(symbol: string): boolean {
+  return BACKPACK_NATIVE_SYMBOLS.has(symbol.toUpperCase());
+}
+
+export function getPriceDecimals(price: number): number {
+  if (!Number.isFinite(price) || price <= 0) return 2;
+  if (price >= 100) return 2;
+  if (price >= 1) return 3;
+  return 4;
+}
+
+export function formatAssetPrice(price: number, withLocale = false): string {
+  const decimals = getPriceDecimals(price);
+  if (withLocale && price >= 100) {
+    return price.toLocaleString(undefined, {
+      minimumFractionDigits: decimals,
+      maximumFractionDigits: decimals
+    });
+  }
+  return price.toFixed(decimals);
+}
 
 export const DEFAULT_CRYPTO_ASSET = CRYPTO_ASSETS[0]; // ETH_USDC
 

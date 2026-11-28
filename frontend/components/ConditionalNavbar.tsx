@@ -7,7 +7,7 @@ import { Navbar } from './Navbar';
 export const ConditionalNavbar: React.FC = () => {
   const pathname = usePathname();
 
-  if (pathname === '/login') {
+  if (pathname === '/login' || pathname === '/terminal' || pathname === '/dashboard') {
     return null;
   }
 

@@ -25,31 +25,31 @@ export const PriceChart: React.FC<PriceChartProps> = ({ currentPrice, events }) 
 
     const chart = createChart(chartContainerRef.current, {
       layout: {
-        background: { type: ColorType.Solid, color: '#090909' },
-        textColor: '#999999',
+        background: { type: ColorType.Solid, color: '#fffdf9' },
+        textColor: '#57534e',
         fontSize: 11,
         fontFamily: 'monospace'
       },
       grid: {
-        vertLines: { color: 'rgba(38, 38, 38, 0.4)' },
-        horzLines: { color: 'rgba(38, 38, 38, 0.4)' }
+        vertLines: { color: 'rgba(228, 221, 208, 0.85)' },
+        horzLines: { color: 'rgba(228, 221, 208, 0.85)' }
       },
       width: chartContainerRef.current.clientWidth,
       height: 330,
       timeScale: {
         timeVisible: true,
         secondsVisible: true,
-        borderColor: '#262626'
+        borderColor: '#e4ddd0'
       },
       rightPriceScale: {
-        borderColor: '#262626'
+        borderColor: '#e4ddd0'
       }
     });
 
     const areaSeries = chart.addAreaSeries({
-      topColor: 'rgba(255, 255, 255, 0.2)',
-      bottomColor: 'rgba(255, 255, 255, 0.01)',
-      lineColor: '#ffffff',
+      topColor: 'rgba(217, 83, 56, 0.2)',
+      bottomColor: 'rgba(217, 83, 56, 0.01)',
+      lineColor: '#d95338',
       lineWidth: 2
     });
 
@@ -140,7 +140,7 @@ export const PriceChart: React.FC<PriceChartProps> = ({ currentPrice, events }) 
           <div>
             <span className="text-xs text-ink-muted font-mono uppercase tracking-wider">ETH / USDC</span>
             <div className="flex items-baseline gap-2">
-              <span className="text-2xl font-bold font-mono text-white tracking-tight">
+              <span className="text-2xl font-bold font-mono text-stone-900 tracking-tight">
                 ${currentPrice ? currentPrice.toFixed(2) : '3,045.00'}
               </span>
             </div>
@@ -152,24 +152,24 @@ export const PriceChart: React.FC<PriceChartProps> = ({ currentPrice, events }) 
         )}
       </div>
 
-      <div ref={chartContainerRef} className="w-full h-[330px] rounded-xl overflow-hidden border border-hairline" />
+      <div ref={chartContainerRef} className="w-full h-[330px] rounded-xl overflow-hidden border border-stone-200" />
 
-      <div className="flex items-center justify-between text-[11px] text-ink-muted mt-3 pt-2.5 border-t border-hairline">
+      <div className="flex items-center justify-between text-[11px] text-stone-500 mt-3 pt-2.5 border-t border-stone-200">
         <div className="flex items-center gap-4">
           <span className="flex items-center gap-1.5">
-            <span className="w-2 h-2 rounded-full bg-emerald-400"></span>
+            <span className="w-2 h-2 rounded-full bg-emerald-500"></span>
             Executed
           </span>
           <span className="flex items-center gap-1.5">
-            <span className="w-2 h-2 rounded-full bg-amber-400"></span>
+            <span className="w-2 h-2 rounded-full bg-amber-500"></span>
             Pending Approval
           </span>
           <span className="flex items-center gap-1.5">
-            <span className="w-2 h-2 rounded-full bg-rose-400"></span>
+            <span className="w-2 h-2 rounded-full bg-rose-500"></span>
             Cap Blocked
           </span>
         </div>
-        <span className="font-mono text-ink-muted">Live feed</span>
+        <span className="font-mono text-stone-500">Live feed</span>
       </div>
     </div>
   );

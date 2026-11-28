@@ -179,7 +179,7 @@ export const RuleBuilder: React.FC<RuleBuilderProps> = ({
             initial={{ opacity: 0, y: -20, scale: 0.95 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: -20, scale: 0.95 }}
-            className="fixed top-16 right-6 z-50 px-4 py-3 rounded-xl bg-zinc-900 border border-coral/40 text-coral font-mono text-xs shadow-2xl flex items-center gap-2 backdrop-blur-md"
+            className="fixed top-16 right-6 z-50 px-4 py-3 rounded-xl bg-[#fffdf9] border border-coral/30 text-coral font-mono text-xs shadow-xl flex items-center gap-2 backdrop-blur-md"
           >
             <Sparkles className="w-4 h-4 text-coral animate-pulse" />
             <span>{toastMsg}</span>
@@ -188,26 +188,26 @@ export const RuleBuilder: React.FC<RuleBuilderProps> = ({
       </AnimatePresence>
 
       <div className="max-w-3xl mx-auto font-sans space-y-4">
-        <div className="cohere-card-console p-6 space-y-5 shadow-2xl border border-console-border">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-console-border">
+        <div className="cohere-card-console p-6 space-y-5 shadow-sm border border-stone-200">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-stone-200">
             <div>
-              <h2 className="text-xl font-semibold text-white tracking-[-0.03em]">
+              <h2 className="text-xl font-semibold text-stone-900 tracking-[-0.03em]">
                 Configure Agent Rule
               </h2>
-              <p className="text-xs text-muted mt-0.5">
+              <p className="text-xs text-stone-500 mt-0.5">
                 Define execution condition, caps, and safety limits for on-chain compilation.
               </p>
             </div>
 
             {/* Quick Strategy Presets */}
             <div className="flex items-center gap-1.5 font-mono text-[10px]">
-              <span className="text-muted hidden sm:inline">Presets:</span>
+              <span className="text-stone-500 hidden sm:inline">Presets:</span>
               <motion.button
                 whileHover={{ scale: 1.05 }}
                 whileTap={{ scale: 0.95 }}
                 type="button"
                 onClick={() => applyPreset('dip')}
-                className="px-2.5 py-1 rounded-lg bg-console-elevated hover:bg-zinc-800 text-coral border border-console-border transition"
+                className="px-2.5 py-1 rounded-lg bg-[#f3ede3] hover:bg-[#e7dfd1] text-coral border border-stone-200 transition"
               >
                 Dip Buyer
               </motion.button>
@@ -216,7 +216,7 @@ export const RuleBuilder: React.FC<RuleBuilderProps> = ({
                 whileTap={{ scale: 0.95 }}
                 type="button"
                 onClick={() => applyPreset('momentum')}
-                className="px-2.5 py-1 rounded-lg bg-console-elevated hover:bg-zinc-800 text-emerald-400 border border-console-border transition"
+                className="px-2.5 py-1 rounded-lg bg-[#f3ede3] hover:bg-[#e7dfd1] text-emerald-700 border border-stone-200 transition"
               >
                 Momentum
               </motion.button>
@@ -225,7 +225,7 @@ export const RuleBuilder: React.FC<RuleBuilderProps> = ({
                 whileTap={{ scale: 0.95 }}
                 type="button"
                 onClick={() => applyPreset('strict')}
-                className="px-2.5 py-1 rounded-lg bg-console-elevated hover:bg-zinc-800 text-white border border-console-border transition"
+                className="px-2.5 py-1 rounded-lg bg-[#f3ede3] hover:bg-[#e7dfd1] text-stone-900 border border-stone-200 transition"
               >
                 Strict Guard
               </motion.button>
@@ -236,7 +236,7 @@ export const RuleBuilder: React.FC<RuleBuilderProps> = ({
           <div>
             <label
               htmlFor="strategy-name-input"
-              className="block text-xs text-muted mb-1.5 font-mono uppercase tracking-[0.28px]"
+              className="block text-xs text-stone-500 mb-1.5 font-mono uppercase tracking-[0.28px]"
             >
               Strategy Name
             </label>
@@ -249,7 +249,7 @@ export const RuleBuilder: React.FC<RuleBuilderProps> = ({
                 setConfig((prev) => ({ ...prev, name: e.target.value }));
               }}
               placeholder="ETH Momentum Guard"
-              className="block w-full px-3.5 py-2.5 bg-console-elevated border border-console-border rounded-lg text-white font-mono text-sm focus:outline-none focus:border-coral transition"
+              className="block w-full px-3.5 py-2.5 bg-[#faf6ef] border border-stone-200 rounded-lg text-stone-900 font-mono text-sm focus:outline-none focus:border-coral transition"
             />
           </div>
 
@@ -286,10 +286,10 @@ export const RuleBuilder: React.FC<RuleBuilderProps> = ({
           {saveError && (
             <div
               role="alert"
-              className="p-3.5 rounded-xl bg-rose-950/50 border border-rose-500/40 text-rose-200 text-xs font-mono flex flex-wrap items-center justify-between gap-2"
+              className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-mono flex flex-wrap items-center justify-between gap-2"
             >
               <div className="flex items-center gap-2">
-                <AlertCircle aria-hidden="true" className="w-4 h-4 text-rose-400 shrink-0" />
+                <AlertCircle aria-hidden="true" className="w-4 h-4 text-rose-600 shrink-0" />
                 <span>{saveError}</span>
               </div>
               <button
@@ -298,7 +298,7 @@ export const RuleBuilder: React.FC<RuleBuilderProps> = ({
                 onClick={() =>
                   lastAction === 'deactivate' ? void handleDelete() : void handleDeploy()
                 }
-                className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-rose-500/20 hover:bg-rose-500/30 text-white border border-rose-400/40 transition disabled:opacity-50"
+                className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-rose-100 hover:bg-rose-200 text-rose-800 border border-rose-300 transition disabled:opacity-50"
               >
                 <RefreshCw aria-hidden="true" className="w-3 h-3" />
                 <span>Retry</span>
@@ -313,7 +313,7 @@ export const RuleBuilder: React.FC<RuleBuilderProps> = ({
               type="button"
               onClick={handleDelete}
               disabled={isSubmitting}
-              className="py-3 px-4 rounded-xl bg-rose-950/60 hover:bg-rose-900/80 text-rose-300 border border-rose-500/30 text-xs font-semibold font-mono flex items-center justify-center gap-1.5 transition disabled:opacity-50"
+              className="py-3 px-4 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-semibold font-mono flex items-center justify-center gap-1.5 transition disabled:opacity-50"
             >
               <span>Deactivate Strategy</span>
             </motion.button>
@@ -324,7 +324,7 @@ export const RuleBuilder: React.FC<RuleBuilderProps> = ({
               type="button"
               onClick={handleDeploy}
               disabled={isSubmitting}
-              className="sm:col-span-2 cohere-btn-primary !py-3 !px-6 text-sm font-semibold flex items-center justify-center gap-2 transition disabled:opacity-50 shadow-lg"
+              className="sm:col-span-2 cohere-btn-primary !py-3 !px-6 text-sm font-semibold flex items-center justify-center gap-2 transition disabled:opacity-50 shadow-sm"
             >
               {isSubmitting ? 'Saving Configuration...' : 'Apply Rule to Vault'}
               <ArrowRight className="w-4 h-4" />

@@ -102,7 +102,7 @@ const DepthRow: React.FC<DepthRowProps> = ({
       onClick={() => onSelectPrice(entry.price, cumulativeTotal)}
       title={`Click to fill limit order at $${entry.price.toFixed(2)}`}
       className={`group relative grid grid-cols-3 text-xs font-mono py-1 px-1.5 cursor-pointer rounded transition ${
-        isAsk ? 'hover:bg-rose-500/15' : 'hover:bg-emerald-500/15'
+        isAsk ? 'hover:bg-rose-50' : 'hover:bg-emerald-50'
       }`}
     >
       <div
@@ -111,11 +111,11 @@ const DepthRow: React.FC<DepthRowProps> = ({
         }`}
         style={{ width: `${depthPct}%` }}
       />
-      <span className={`z-10 font-medium ${isAsk ? 'text-rose-400' : 'text-emerald-400'}`}>
+      <span className={`z-10 font-medium ${isAsk ? 'text-rose-600' : 'text-emerald-600'}`}>
         {entry.price.toFixed(2)}
       </span>
-      <span className="text-right text-white z-10">{entry.amount.toFixed(3)}</span>
-      <span className="text-right text-muted z-10 font-sans text-[11px]">${entry.total.toFixed(0)}</span>
+      <span className="text-right text-stone-900 z-10">{entry.amount.toFixed(3)}</span>
+      <span className="text-right text-stone-500 z-10 font-sans text-[11px]">${entry.total.toFixed(0)}</span>
     </div>
   );
 };
@@ -611,7 +611,7 @@ export const OrderBookTable: React.FC<OrderBookTableProps> = ({
   return (
     <div className="flex flex-col h-full font-mono">
       {/* 1. Header Toolbar */}
-      <div className="flex flex-wrap items-center justify-between pb-3 border-b border-console-border gap-2">
+      <div className="flex flex-wrap items-center justify-between pb-3 border-b border-stone-200 gap-2">
         <div className="flex items-center gap-2">
           <Layers className="w-3.5 h-3.5 text-coral" />
 
@@ -622,7 +622,7 @@ export const OrderBookTable: React.FC<OrderBookTableProps> = ({
               setSelectedPair(e.target.value);
               onSelectMarket?.(e.target.value);
             }}
-            className="bg-console-elevated border border-console-border rounded px-2 py-0.5 text-xs text-white font-semibold focus:outline-none focus:border-coral cursor-pointer"
+            className="bg-[#faf6ef] border border-stone-200 rounded px-2 py-0.5 text-xs text-stone-900 font-semibold focus:outline-none focus:border-coral cursor-pointer"
           >
             {MARKET_PAIRS.map((p) => (
               <option key={p.symbol} value={p.symbol}>
@@ -632,7 +632,7 @@ export const OrderBookTable: React.FC<OrderBookTableProps> = ({
           </select>
 
           {/* Engine Source Selector */}
-          <div className="flex items-center gap-0.5 bg-console-elevated p-0.5 rounded border border-console-border text-[10px]">
+          <div className="flex items-center gap-0.5 bg-[#f3ede3] p-0.5 rounded border border-stone-200 text-[10px]">
             {(['backpack', '1inch', 'local'] as const).map((source) => (
               <button
                 key={source}
@@ -640,8 +640,8 @@ export const OrderBookTable: React.FC<OrderBookTableProps> = ({
                 onClick={() => setBookSource(source)}
                 className={`px-2 py-0.5 rounded transition ${
                   bookSource === source
-                    ? 'bg-white text-console-surface font-semibold shadow-sm'
-                    : 'text-muted hover:text-white'
+                    ? 'bg-stone-900 text-[#fffdf9] font-semibold shadow-sm'
+                    : 'text-stone-600 hover:text-stone-900'
                 }`}
               >
                 {source === 'backpack' ? 'Backpack' : source === '1inch' ? '1inch DEX' : 'Atlas'}
@@ -652,18 +652,18 @@ export const OrderBookTable: React.FC<OrderBookTableProps> = ({
           {/* Real-time WS Stream Live Indicator */}
           <div
             title={`WebSocket stream active: ${wsPackets} packets received`}
-            className="flex items-center gap-1.5 px-2 py-0.5 rounded bg-emerald-500/10 border border-emerald-500/30 text-[10px] text-emerald-400 font-mono font-semibold select-none"
+            className="flex items-center gap-1.5 px-2 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-[10px] text-emerald-700 font-mono font-semibold select-none"
           >
             <span
               className={`w-1.5 h-1.5 rounded-full ${
-                isWsStreaming ? 'bg-emerald-400 animate-ping' : 'bg-amber-400 animate-pulse'
+                isWsStreaming ? 'bg-emerald-500 animate-ping' : 'bg-amber-500 animate-pulse'
               }`}
             />
             <span className="hidden sm:inline">
               {isWsStreaming ? 'WS STREAM' : 'SYNCING'}
             </span>
             {wsPackets > 0 && (
-              <span className="text-[9px] text-emerald-300/80 font-normal">
+              <span className="text-[9px] text-emerald-600 font-normal">
                 {wsPackets}
               </span>
             )}
@@ -671,14 +671,14 @@ export const OrderBookTable: React.FC<OrderBookTableProps> = ({
         </div>
 
         {/* View Tabs */}
-        <div className="flex items-center gap-1 bg-console-elevated p-0.5 rounded border border-console-border text-[10px]">
+        <div className="flex items-center gap-1 bg-[#f3ede3] p-0.5 rounded border border-stone-200 text-[10px]">
           <button
             type="button"
             onClick={() => setActiveTab('depth')}
             className={`px-2 py-0.5 rounded font-medium transition ${
               activeTab === 'depth'
-                ? 'bg-white text-console-surface font-semibold shadow-sm'
-                : 'text-muted hover:text-white'
+                ? 'bg-stone-900 text-[#fffdf9] font-semibold shadow-sm'
+                : 'text-stone-600 hover:text-stone-900'
             }`}
           >
             Depth
@@ -688,8 +688,8 @@ export const OrderBookTable: React.FC<OrderBookTableProps> = ({
             onClick={() => setActiveTab('trades')}
             className={`px-2 py-0.5 rounded font-medium transition flex items-center gap-1 ${
               activeTab === 'trades'
-                ? 'bg-white text-console-surface font-semibold shadow-sm'
-                : 'text-muted hover:text-white'
+                ? 'bg-stone-900 text-[#fffdf9] font-semibold shadow-sm'
+                : 'text-stone-600 hover:text-stone-900'
             }`}
           >
             <History className="w-2.5 h-2.5" />
@@ -700,8 +700,8 @@ export const OrderBookTable: React.FC<OrderBookTableProps> = ({
             onClick={() => setActiveTab('orders')}
             className={`px-2 py-0.5 rounded font-medium transition flex items-center gap-1 ${
               activeTab === 'orders'
-                ? 'bg-white text-console-surface font-semibold shadow-sm'
-                : 'text-muted hover:text-white'
+                ? 'bg-stone-900 text-[#fffdf9] font-semibold shadow-sm'
+                : 'text-stone-600 hover:text-stone-900'
             }`}
           >
             <List className="w-2.5 h-2.5" />
@@ -718,8 +718,8 @@ export const OrderBookTable: React.FC<OrderBookTableProps> = ({
             }}
             className={`px-2 py-0.5 rounded font-medium transition flex items-center gap-1 ${
               activeTab === 'order'
-                ? 'bg-white text-console-surface font-semibold shadow-sm'
-                : 'text-muted hover:text-white'
+                ? 'bg-stone-900 text-[#fffdf9] font-semibold shadow-sm'
+                : 'text-stone-600 hover:text-stone-900'
             }`}
           >
             <PlusCircle className="w-2.5 h-2.5" />
@@ -730,19 +730,19 @@ export const OrderBookTable: React.FC<OrderBookTableProps> = ({
 
       {/* Orderbook Pressure / Imbalance Gauge */}
       {activeTab === 'depth' && (
-        <div className="py-2 border-b border-console-border space-y-1">
+        <div className="py-2 border-b border-stone-200 space-y-1">
           <div className="flex items-center justify-between text-[10px] font-mono">
-            <span className="text-emerald-400 flex items-center gap-1">
+            <span className="text-emerald-600 flex items-center gap-1">
               <span>Bids</span>
               <strong>{buyPressurePct}%</strong>
             </span>
-            <span className="text-muted uppercase text-[9px] tracking-wider">Book Pressure</span>
-            <span className="text-rose-400 flex items-center gap-1">
+            <span className="text-stone-500 uppercase text-[9px] tracking-wider">Book Pressure</span>
+            <span className="text-rose-600 flex items-center gap-1">
               <strong>{100 - buyPressurePct}%</strong>
               <span>Asks</span>
             </span>
           </div>
-          <div className="w-full h-1 bg-rose-500/30 rounded-full overflow-hidden flex">
+          <div className="w-full h-1 bg-rose-100 rounded-full overflow-hidden flex">
             <div
               className="h-full bg-emerald-500 transition-all duration-500"
               style={{ width: `${buyPressurePct}%` }}
@@ -759,14 +759,14 @@ export const OrderBookTable: React.FC<OrderBookTableProps> = ({
       {activeTab === 'trades' ? (
         /* Market Trades Stream (Tape) */
         <div className="flex-1 flex flex-col pt-2 font-mono text-xs">
-          <div className="flex items-center justify-between pb-2 border-b border-console-border text-[10px] text-muted uppercase tracking-[0.28px]">
+          <div className="flex items-center justify-between pb-2 border-b border-stone-200 text-[10px] text-stone-500 uppercase tracking-[0.28px]">
             <div>Price (USDC)</div>
             <div className="text-right">Size</div>
             <div className="text-right">Time</div>
           </div>
 
           {isTradesLoading && recentTrades.length === 0 ? (
-            <div className="flex-1 flex items-center justify-center text-xs text-muted py-12">
+            <div className="flex-1 flex items-center justify-center text-xs text-stone-500 py-12">
               <Activity className="w-4 h-4 text-coral animate-spin mr-2" />
               Loading Backpack Tape...
             </div>
@@ -783,16 +783,16 @@ export const OrderBookTable: React.FC<OrderBookTableProps> = ({
                   <div
                     key={trade.id}
                     onClick={() => handleQuickPriceSelect(trade.price)}
-                    className="grid grid-cols-3 py-1 px-1.5 hover:bg-console-elevated rounded cursor-pointer transition text-[11px]"
+                    className="grid grid-cols-3 py-1 px-1.5 hover:bg-[#f3ede3] rounded cursor-pointer transition text-[11px]"
                   >
-                    <span className={`font-semibold flex items-center gap-1 ${isBuy ? 'text-emerald-400' : 'text-rose-400'}`}>
+                    <span className={`font-semibold flex items-center gap-1 ${isBuy ? 'text-emerald-600' : 'text-rose-600'}`}>
                       {isBuy ? <TrendingUp className="w-2.5 h-2.5" /> : <TrendingDown className="w-2.5 h-2.5" />}
                       ${trade.price.toFixed(2)}
                     </span>
-                    <span className="text-right text-white font-medium">
+                    <span className="text-right text-stone-900 font-medium">
                       {trade.amount.toFixed(4)}
                     </span>
-                    <span className="text-right text-muted text-[10px]">
+                    <span className="text-right text-stone-500 text-[10px]">
                       {timeStr}
                     </span>
                   </div>
@@ -804,21 +804,21 @@ export const OrderBookTable: React.FC<OrderBookTableProps> = ({
       ) : activeTab === 'orders' ? (
         /* Open Orders Ledger */
         <div className="flex-1 flex flex-col pt-2 font-mono text-xs space-y-2">
-          <div className="flex items-center justify-between pb-2 border-b border-console-border text-[10px] text-muted uppercase tracking-[0.28px]">
+          <div className="flex items-center justify-between pb-2 border-b border-stone-200 text-[10px] text-stone-500 uppercase tracking-[0.28px]">
             <div>Order / Side</div>
             <div className="text-right">Price / Size</div>
             <div className="text-right">Action</div>
           </div>
 
           {cancelError && (
-            <div role="alert" className="text-[11px] text-rose-300 bg-rose-950/50 border border-rose-500/30 rounded px-2.5 py-1.5">
+            <div role="alert" className="text-[11px] text-rose-700 bg-rose-50 border border-rose-200 rounded px-2.5 py-1.5">
               {cancelError}
             </div>
           )}
 
           {openOrders.length === 0 ? (
-            <div className="flex-1 flex flex-col items-center justify-center text-xs text-muted py-16 gap-2">
-              <List className="w-5 h-5 text-muted opacity-50" />
+            <div className="flex-1 flex flex-col items-center justify-center text-xs text-stone-500 py-16 gap-2">
+              <List className="w-5 h-5 text-stone-400 opacity-70" />
               <span>No active open orders in engine</span>
             </div>
           ) : (
@@ -828,27 +828,27 @@ export const OrderBookTable: React.FC<OrderBookTableProps> = ({
                 return (
                   <div
                     key={order.id}
-                    className="bg-console-elevated p-2.5 rounded-lg border border-console-border flex items-center justify-between text-xs"
+                    className="bg-[#faf6ef] p-2.5 rounded-lg border border-stone-200 flex items-center justify-between text-xs"
                   >
                     <div>
                       <div className="flex items-center gap-1.5">
                         <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
-                          isBuy ? 'bg-emerald-500/15 text-emerald-400' : 'bg-rose-500/15 text-rose-400'
+                          isBuy ? 'bg-emerald-50 text-emerald-700' : 'bg-rose-50 text-rose-700'
                         }`}>
                           {order.side}
                         </span>
-                        <span className="text-white text-[11px] font-medium">{order.type}</span>
+                        <span className="text-stone-900 text-[11px] font-medium">{order.type}</span>
                       </div>
-                      <div className="text-[10px] text-muted pt-0.5">
+                      <div className="text-[10px] text-stone-500 pt-0.5">
                         #{order.id.slice(0, 12)}
                       </div>
                     </div>
 
                     <div className="text-right">
-                      <div className="text-white font-medium text-[11px]">
+                      <div className="text-stone-900 font-medium text-[11px]">
                         ${order.price.toFixed(2)}
                       </div>
-                      <div className="text-[10px] text-muted">
+                      <div className="text-[10px] text-stone-500">
                         {order.remainingQuantity} / {order.quantity} {currentBaseAsset}
                       </div>
                     </div>
@@ -857,7 +857,7 @@ export const OrderBookTable: React.FC<OrderBookTableProps> = ({
                       type="button"
                       onClick={() => handleCancelOrder(order.id)}
                       disabled={cancellingOrderId === order.id}
-                      className="px-2 py-1 rounded bg-rose-950/40 hover:bg-rose-900/60 text-rose-300 border border-rose-800/50 text-[10px] font-medium transition disabled:opacity-50"
+                      className="px-2 py-1 rounded bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-[10px] font-medium transition disabled:opacity-50"
                     >
                       {cancellingOrderId === order.id ? '...' : 'Cancel'}
                     </button>
@@ -872,12 +872,12 @@ export const OrderBookTable: React.FC<OrderBookTableProps> = ({
         <form onSubmit={handleOrderSubmit} className="flex-1 flex flex-col justify-between py-3 space-y-3">
           <div className="space-y-3">
             {/* Side Switcher */}
-            <div className="grid grid-cols-2 gap-1.5 p-1 bg-console-elevated rounded-lg border border-console-border">
+            <div className="grid grid-cols-2 gap-1.5 p-1 bg-[#f3ede3] rounded-lg border border-stone-200">
               <button
                 type="button"
                 onClick={() => setOrderSide('BUY')}
                 className={`py-1.5 rounded text-xs font-semibold transition flex items-center justify-center gap-1 ${
-                  orderSide === 'BUY' ? 'bg-emerald-600 text-white shadow-sm' : 'text-muted hover:text-white'
+                  orderSide === 'BUY' ? 'bg-emerald-600 text-white shadow-sm' : 'text-stone-600 hover:text-stone-900'
                 }`}
               >
                 <ArrowDown className="w-3 h-3" />
@@ -887,7 +887,7 @@ export const OrderBookTable: React.FC<OrderBookTableProps> = ({
                 type="button"
                 onClick={() => setOrderSide('SELL')}
                 className={`py-1.5 rounded text-xs font-semibold transition flex items-center justify-center gap-1 ${
-                  orderSide === 'SELL' ? 'bg-rose-600 text-white shadow-sm' : 'text-muted hover:text-white'
+                  orderSide === 'SELL' ? 'bg-rose-600 text-white shadow-sm' : 'text-stone-600 hover:text-stone-900'
                 }`}
               >
                 <ArrowUp className="w-3 h-3" />
@@ -897,8 +897,8 @@ export const OrderBookTable: React.FC<OrderBookTableProps> = ({
 
             {/* Order Type Toggle */}
             <div className="flex items-center justify-between text-xs">
-              <span className="text-muted text-[11px] uppercase tracking-[0.28px]">Execution Type</span>
-              <div className="flex items-center gap-1 bg-console-elevated p-0.5 rounded border border-console-border text-[11px]">
+              <span className="text-stone-500 text-[11px] uppercase tracking-[0.28px]">Execution Type</span>
+              <div className="flex items-center gap-1 bg-[#f3ede3] p-0.5 rounded border border-stone-200 text-[11px]">
                 {(['LIMIT', 'MARKET'] as const).map((type) => (
                   <button
                     key={type}
@@ -906,8 +906,8 @@ export const OrderBookTable: React.FC<OrderBookTableProps> = ({
                     onClick={() => setOrderType(type)}
                     className={`px-2.5 py-0.5 rounded transition font-medium ${
                       orderType === type
-                        ? 'bg-white text-console-surface font-semibold shadow-sm'
-                        : 'text-muted hover:text-white'
+                        ? 'bg-stone-900 text-[#fffdf9] font-semibold shadow-sm'
+                        : 'text-stone-600 hover:text-stone-900'
                     }`}
                   >
                     {type === 'LIMIT' ? 'Limit' : 'Market'}
@@ -920,7 +920,7 @@ export const OrderBookTable: React.FC<OrderBookTableProps> = ({
             {orderType === 'LIMIT' ? (
               <div>
                 <div className="flex justify-between items-center mb-1">
-                  <label className="text-[11px] text-muted uppercase tracking-[0.28px]">
+                  <label className="text-[11px] text-stone-500 uppercase tracking-[0.28px]">
                     Limit Price (USDC)
                   </label>
                   <button
@@ -937,13 +937,13 @@ export const OrderBookTable: React.FC<OrderBookTableProps> = ({
                   value={orderPrice}
                   onChange={(e) => setOrderPrice(e.target.value)}
                   placeholder={effectiveLastPrice.toFixed(2)}
-                  className="w-full px-3 py-2 bg-console-elevated border border-console-border rounded-lg text-white font-mono text-xs focus:outline-none focus:border-coral transition"
+                  className="w-full px-3 py-2 bg-[#faf6ef] border border-stone-200 rounded-lg text-stone-900 font-mono text-xs focus:outline-none focus:border-coral transition"
                 />
               </div>
             ) : (
-              <div className="p-2.5 rounded-lg bg-console-elevated border border-console-border text-xs">
-                <span className="text-muted text-[11px] block">Execution Price</span>
-                <span className="text-emerald-400 font-semibold font-mono">
+              <div className="p-2.5 rounded-lg bg-[#faf6ef] border border-stone-200 text-xs">
+                <span className="text-stone-500 text-[11px] block">Execution Price</span>
+                <span className="text-emerald-700 font-semibold font-mono">
                   Market Best Match (~${effectiveLastPrice.toFixed(2)})
                 </span>
               </div>
@@ -952,10 +952,10 @@ export const OrderBookTable: React.FC<OrderBookTableProps> = ({
             {/* Quantity Field & Preset Chips */}
             <div>
               <div className="flex justify-between items-center mb-1">
-                <label className="text-[11px] text-muted uppercase tracking-[0.28px]">
+                <label className="text-[11px] text-stone-500 uppercase tracking-[0.28px]">
                   Order Size ({currentBaseAsset})
                 </label>
-                <span className="text-[10px] text-muted font-mono">
+                <span className="text-[10px] text-stone-500 font-mono">
                   ~${orderValueUsdc.toFixed(2)} USDC
                 </span>
               </div>
@@ -965,7 +965,7 @@ export const OrderBookTable: React.FC<OrderBookTableProps> = ({
                 value={orderQty}
                 onChange={(e) => setOrderQty(e.target.value)}
                 placeholder="0.5"
-                className="w-full px-3 py-2 bg-console-elevated border border-console-border rounded-lg text-white font-mono text-xs focus:outline-none focus:border-coral transition"
+                className="w-full px-3 py-2 bg-[#faf6ef] border border-stone-200 rounded-lg text-stone-900 font-mono text-xs focus:outline-none focus:border-coral transition"
               />
 
               {/* Quick Size Presets */}
@@ -977,8 +977,8 @@ export const OrderBookTable: React.FC<OrderBookTableProps> = ({
                     onClick={() => setOrderQty(val)}
                     className={`py-1 rounded text-[10px] font-mono border transition ${
                       orderQty === val
-                        ? 'bg-console-border border-coral text-white'
-                        : 'bg-console-elevated border-console-border text-muted hover:text-white'
+                        ? 'bg-stone-900 border-stone-900 text-[#fffdf9]'
+                        : 'bg-[#faf6ef] border-stone-200 text-stone-600 hover:text-stone-900'
                     }`}
                   >
                     {val} {currentBaseAsset}
@@ -988,33 +988,33 @@ export const OrderBookTable: React.FC<OrderBookTableProps> = ({
             </div>
 
             {/* TP / SL Risk Guardrails Accordion */}
-            <div className="border border-console-border rounded-lg p-2.5 bg-console-elevated space-y-2">
+            <div className="border border-stone-200 rounded-lg p-2.5 bg-[#faf6ef] space-y-2">
               <div className="flex items-center justify-between">
-                <label className="flex items-center gap-2 text-[11px] text-white cursor-pointer select-none">
+                <label className="flex items-center gap-2 text-[11px] text-stone-900 cursor-pointer select-none">
                   <input
                     type="checkbox"
                     checked={attachTpSl}
                     onChange={(e) => setAttachTpSl(e.target.checked)}
-                    className="rounded bg-console-surface border-console-border text-coral focus:ring-0"
+                    className="rounded bg-[#fffdf9] border-stone-300 text-coral focus:ring-0"
                   />
                   <span>Attach TP / SL Guardrails</span>
                 </label>
                 {riskRewardRatio && (
-                  <span className="text-[10px] text-emerald-400 font-bold font-mono">
+                  <span className="text-[10px] text-emerald-700 font-bold font-mono">
                     R:R {riskRewardRatio}
                   </span>
                 )}
               </div>
 
               {attachTpSl && (
-                <div className="grid grid-cols-2 gap-2 pt-1 border-t border-console-border/60">
+                <div className="grid grid-cols-2 gap-2 pt-1 border-t border-stone-200">
                   <div>
-                    <div className="flex justify-between text-[10px] text-muted mb-0.5">
+                    <div className="flex justify-between text-[10px] text-stone-500 mb-0.5">
                       <span>Take-Profit</span>
                       <button
                         type="button"
                         onClick={() => setTakeProfitPrice((numericPrice * 1.05).toFixed(2))}
-                        className="text-emerald-400 hover:underline"
+                        className="text-emerald-600 hover:underline"
                       >
                         +5%
                       </button>
@@ -1024,17 +1024,17 @@ export const OrderBookTable: React.FC<OrderBookTableProps> = ({
                       value={takeProfitPrice}
                       onChange={(e) => setTakeProfitPrice(e.target.value)}
                       placeholder={(numericPrice * 1.05).toFixed(2)}
-                      className="w-full px-2 py-1 bg-console-surface border border-console-border rounded text-[11px] text-emerald-400 font-mono focus:outline-none"
+                      className="w-full px-2 py-1 bg-[#fffdf9] border border-stone-200 rounded text-[11px] text-emerald-700 font-mono focus:outline-none"
                     />
                   </div>
 
                   <div>
-                    <div className="flex justify-between text-[10px] text-muted mb-0.5">
+                    <div className="flex justify-between text-[10px] text-stone-500 mb-0.5">
                       <span>Stop-Loss</span>
                       <button
                         type="button"
                         onClick={() => setStopLossPrice((numericPrice * 0.97).toFixed(2))}
-                        className="text-rose-400 hover:underline"
+                        className="text-rose-600 hover:underline"
                       >
                         -3%
                       </button>
@@ -1044,7 +1044,7 @@ export const OrderBookTable: React.FC<OrderBookTableProps> = ({
                       value={stopLossPrice}
                       onChange={(e) => setStopLossPrice(e.target.value)}
                       placeholder={(numericPrice * 0.97).toFixed(2)}
-                      className="w-full px-2 py-1 bg-console-surface border border-console-border rounded text-[11px] text-rose-400 font-mono focus:outline-none"
+                      className="w-full px-2 py-1 bg-[#fffdf9] border border-stone-200 rounded text-[11px] text-rose-700 font-mono focus:outline-none"
                     />
                   </div>
                 </div>
@@ -1052,23 +1052,23 @@ export const OrderBookTable: React.FC<OrderBookTableProps> = ({
             </div>
 
             {/* Estimated Settlement Docket */}
-            <div className="p-3 bg-console-elevated rounded-lg border border-console-border space-y-1.5 text-xs font-mono">
+            <div className="p-3 bg-[#faf6ef] rounded-lg border border-stone-200 space-y-1.5 text-xs font-mono">
               <div className="flex justify-between text-[11px]">
-                <span className="text-muted">Order Value:</span>
-                <span className="text-white">${orderValueUsdc.toFixed(2)}</span>
+                <span className="text-stone-500">Order Value:</span>
+                <span className="text-stone-900">${orderValueUsdc.toFixed(2)}</span>
               </div>
               <div className="flex justify-between text-[11px]">
-                <span className="text-muted">Est. Fee ({orderType === 'LIMIT' ? '0.05%' : '0.08%'}):</span>
-                <span className="text-muted">${estimatedFeeUsdc.toFixed(2)}</span>
+                <span className="text-stone-500">Est. Fee ({orderType === 'LIMIT' ? '0.05%' : '0.08%'}):</span>
+                <span className="text-stone-500">${estimatedFeeUsdc.toFixed(2)}</span>
               </div>
-              <div className="flex justify-between text-xs pt-1 border-t border-console-border font-semibold">
-                <span className="text-white">Estimated Total:</span>
-                <span className="text-emerald-400">${totalCostUsdc.toFixed(2)} USDC</span>
+              <div className="flex justify-between text-xs pt-1 border-t border-stone-200 font-semibold">
+                <span className="text-stone-900">Estimated Total:</span>
+                <span className="text-emerald-700">${totalCostUsdc.toFixed(2)} USDC</span>
               </div>
             </div>
 
             {orderError && (
-              <div className="text-[11px] text-rose-400 font-mono">
+              <div className="text-[11px] text-rose-600 font-mono">
                 {orderError}
               </div>
             )}
@@ -1081,8 +1081,8 @@ export const OrderBookTable: React.FC<OrderBookTableProps> = ({
               orderSuccess
                 ? 'bg-emerald-600 text-white'
                 : orderSide === 'BUY'
-                ? 'bg-white hover:bg-soft-stone text-console-surface'
-                : 'bg-rose-600 hover:bg-rose-500 text-white'
+                ? 'bg-stone-900 hover:bg-stone-800 text-[#fffdf9]'
+                : 'bg-rose-600 hover:bg-rose-700 text-white'
             }`}
           >
             {orderSuccess ? (
@@ -1101,21 +1101,21 @@ export const OrderBookTable: React.FC<OrderBookTableProps> = ({
         /* Depth Ladder View */
         <>
           {/* Sub-Header: Precision selector, Layout Mode & Depth Chart toggle */}
-          <div className="flex items-center justify-between text-[10px] font-mono text-muted py-1.5 border-b border-console-border">
+          <div className="flex items-center justify-between text-[10px] font-mono text-stone-500 py-1.5 border-b border-stone-200">
             <div className="flex items-center gap-1">
               <span>Spread:</span>
-              <span className="text-white font-medium">${spread.diff}</span>
-              <span className="text-emerald-400">({spread.pct}%)</span>
+              <span className="text-stone-900 font-medium">${spread.diff}</span>
+              <span className="text-emerald-600">({spread.pct}%)</span>
             </div>
 
             {/* Layout Toggles (Both, Bids, Asks) & Precision */}
             <div className="flex items-center gap-1.5">
               {/* Chart vs Ladder Toggle */}
-              <div className="flex items-center gap-0.5 bg-console-elevated p-0.5 rounded border border-console-border text-[9px]">
+              <div className="flex items-center gap-0.5 bg-[#f3ede3] p-0.5 rounded border border-stone-200 text-[9px]">
                 <button
                   type="button"
                   onClick={() => setDepthViewMode('ladder')}
-                  className={`p-1 rounded ${depthViewMode === 'ladder' ? 'bg-white text-black' : 'text-muted hover:text-white'}`}
+                  className={`p-1 rounded ${depthViewMode === 'ladder' ? 'bg-stone-900 text-[#fffdf9]' : 'text-stone-500 hover:text-stone-900'}`}
                   title="Show Depth Ladder"
                 >
                   <List className="w-2.5 h-2.5" />
@@ -1123,7 +1123,7 @@ export const OrderBookTable: React.FC<OrderBookTableProps> = ({
                 <button
                   type="button"
                   onClick={() => setDepthViewMode('chart')}
-                  className={`p-1 rounded ${depthViewMode === 'chart' ? 'bg-white text-black' : 'text-muted hover:text-white'}`}
+                  className={`p-1 rounded ${depthViewMode === 'chart' ? 'bg-stone-900 text-[#fffdf9]' : 'text-stone-500 hover:text-stone-900'}`}
                   title="Show Depth Curve Chart"
                 >
                   <BarChart2 className="w-2.5 h-2.5" />
@@ -1131,11 +1131,11 @@ export const OrderBookTable: React.FC<OrderBookTableProps> = ({
               </div>
 
               {depthViewMode === 'ladder' && (
-                <div className="flex items-center gap-0.5 bg-console-elevated p-0.5 rounded border border-console-border text-[9px]">
+                <div className="flex items-center gap-0.5 bg-[#f3ede3] p-0.5 rounded border border-stone-200 text-[9px]">
                   <button
                     type="button"
                     onClick={() => setLayoutMode('both')}
-                    className={`px-1.5 py-0.5 rounded ${layoutMode === 'both' ? 'bg-white text-black font-bold' : 'text-muted hover:text-white'}`}
+                    className={`px-1.5 py-0.5 rounded ${layoutMode === 'both' ? 'bg-stone-900 text-[#fffdf9] font-bold' : 'text-stone-500 hover:text-stone-900'}`}
                     title="Show Bids and Asks"
                   >
                     Both
@@ -1143,7 +1143,7 @@ export const OrderBookTable: React.FC<OrderBookTableProps> = ({
                   <button
                     type="button"
                     onClick={() => setLayoutMode('bids')}
-                    className={`px-1.5 py-0.5 rounded ${layoutMode === 'bids' ? 'bg-emerald-600 text-white font-bold' : 'text-muted hover:text-white'}`}
+                    className={`px-1.5 py-0.5 rounded ${layoutMode === 'bids' ? 'bg-emerald-600 text-white font-bold' : 'text-stone-500 hover:text-stone-900'}`}
                     title="Show Bids Only"
                   >
                     Bids
@@ -1151,7 +1151,7 @@ export const OrderBookTable: React.FC<OrderBookTableProps> = ({
                   <button
                     type="button"
                     onClick={() => setLayoutMode('asks')}
-                    className={`px-1.5 py-0.5 rounded ${layoutMode === 'asks' ? 'bg-rose-600 text-white font-bold' : 'text-muted hover:text-white'}`}
+                    className={`px-1.5 py-0.5 rounded ${layoutMode === 'asks' ? 'bg-rose-600 text-white font-bold' : 'text-stone-500 hover:text-stone-900'}`}
                     title="Show Asks Only"
                   >
                     Asks
@@ -1163,7 +1163,7 @@ export const OrderBookTable: React.FC<OrderBookTableProps> = ({
               <select
                 value={precision}
                 onChange={(e) => setPrecision(Number(e.target.value) as Precision)}
-                className="bg-console-elevated border border-console-border rounded px-1.5 py-0.5 text-[10px] text-white focus:outline-none"
+                className="bg-[#faf6ef] border border-stone-200 rounded px-1.5 py-0.5 text-[10px] text-stone-900 focus:outline-none"
               >
                 <option value={0.01}>0.01</option>
                 <option value={0.1}>0.1</option>
@@ -1177,12 +1177,12 @@ export const OrderBookTable: React.FC<OrderBookTableProps> = ({
             /* Visual Cumulative Depth Curve (SVG Visualizer) */
             <div className="py-4 space-y-3 font-mono text-xs">
               <div className="flex justify-between text-[11px] px-1">
-                <span className="text-emerald-400 font-semibold">Cumulative Bids (Buyers)</span>
-                <span className="text-rose-400 font-semibold">Cumulative Asks (Sellers)</span>
+                <span className="text-emerald-600 font-semibold">Cumulative Bids (Buyers)</span>
+                <span className="text-rose-600 font-semibold">Cumulative Asks (Sellers)</span>
               </div>
 
               {/* Visual SVG Curve */}
-              <div className="h-44 w-full bg-console-elevated rounded-lg p-2 border border-console-border relative flex items-end">
+              <div className="h-44 w-full bg-[#faf6ef] rounded-lg p-2 border border-stone-200 relative flex items-end">
                 <svg className="w-full h-full overflow-visible" viewBox="0 0 300 120" preserveAspectRatio="none">
                   {/* Green Bids curve on left half */}
                   <polygon
@@ -1191,7 +1191,7 @@ export const OrderBookTable: React.FC<OrderBookTableProps> = ({
                       ${activeBids.slice(0, 6).reverse().map((b, i) => `${(i / 5) * 140},${120 - Math.min(110, (b.total / maxBidTotal) * 110)}`).join(' ')}
                       140,120
                     `}
-                    className="fill-emerald-500/20 stroke-emerald-500 stroke-1"
+                    className="fill-emerald-500/20 stroke-emerald-600 stroke-1"
                   />
                   {/* Red Asks curve on right half */}
                   <polygon
@@ -1200,40 +1200,40 @@ export const OrderBookTable: React.FC<OrderBookTableProps> = ({
                       ${activeAsks.slice(0, 6).map((a, i) => `${160 + (i / 5) * 140},${120 - Math.min(110, (a.total / maxAskTotal) * 110)}`).join(' ')}
                       300,120
                     `}
-                    className="fill-rose-500/20 stroke-rose-500 stroke-1"
+                    className="fill-rose-500/20 stroke-rose-600 stroke-1"
                   />
                   {/* Center Mid line */}
-                  <line x1="150" y1="0" x2="150" y2="120" stroke="#ff7759" strokeDasharray="3 3" strokeWidth="1" />
+                  <line x1="150" y1="0" x2="150" y2="120" stroke="#d95338" strokeDasharray="3 3" strokeWidth="1" />
                 </svg>
 
                 {/* Center mid-price pin */}
                 <div className="absolute inset-x-0 bottom-2 flex justify-center pointer-events-none">
-                  <span className="px-2 py-0.5 rounded bg-console-surface border border-console-border text-[10px] text-white font-bold">
+                  <span className="px-2 py-0.5 rounded bg-[#fffdf9] border border-stone-200 text-[10px] text-stone-900 font-bold shadow-sm">
                     ${effectiveLastPrice.toFixed(2)}
                   </span>
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-2 text-[10px] text-muted">
-                <div className="bg-console-elevated p-2 rounded border border-console-border">
-                  <div>Total Bid Depth: <strong className="text-white">{totalBidVolume.toFixed(2)} {currentBaseAsset}</strong></div>
+              <div className="grid grid-cols-2 gap-2 text-[10px] text-stone-500">
+                <div className="bg-[#faf6ef] p-2 rounded border border-stone-200">
+                  <div>Total Bid Depth: <strong className="text-stone-900">{totalBidVolume.toFixed(2)} {currentBaseAsset}</strong></div>
                 </div>
-                <div className="bg-console-elevated p-2 rounded border border-console-border text-right">
-                  <div>Total Ask Depth: <strong className="text-white">{totalAskVolume.toFixed(2)} {currentBaseAsset}</strong></div>
+                <div className="bg-[#faf6ef] p-2 rounded border border-stone-200 text-right">
+                  <div>Total Ask Depth: <strong className="text-stone-900">{totalAskVolume.toFixed(2)} {currentBaseAsset}</strong></div>
                 </div>
               </div>
             </div>
           ) : (
             /* Depth Ladder Table */
             <>
-              <div className="grid grid-cols-3 text-[10px] font-medium text-muted py-1.5 border-b border-console-border uppercase tracking-[0.28px]">
+              <div className="grid grid-cols-3 text-[10px] font-medium text-stone-500 py-1.5 border-b border-stone-200 uppercase tracking-[0.28px]">
                 <div>Price (USDC)</div>
                 <div className="text-right">Size ({selectedPair.split('_')[0]})</div>
                 <div className="text-right">Total (USDC)</div>
               </div>
 
               {effectiveLoading && activeBids.length === 0 ? (
-                <div className="flex-1 flex items-center justify-center text-xs text-muted py-12 font-mono">
+                <div className="flex-1 flex items-center justify-center text-xs text-stone-500 py-12 font-mono">
                   <Activity className="w-4 h-4 text-coral animate-spin mr-2" />
                   Connecting {bookSource === 'backpack' ? 'Backpack Exchange' : 'Atlas Engine'}...
                 </div>
@@ -1258,15 +1258,15 @@ export const OrderBookTable: React.FC<OrderBookTableProps> = ({
                   )}
 
                   {/* Mid-Market Price Strip */}
-                  <div className="py-2 px-3 bg-console-elevated rounded-lg border border-console-border flex items-center justify-between text-xs font-mono my-1">
+                  <div className="py-2 px-3 bg-[#f3ede3] rounded-lg border border-stone-200 flex items-center justify-between text-xs font-mono my-1">
                     <div className="flex items-center gap-2">
-                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                      <span className="text-muted text-[10px]">
+                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                      <span className="text-stone-600 text-[10px]">
                         {bookSource === 'backpack' ? 'Backpack Mark Price' : 'Atlas Mid Price'}
                       </span>
                     </div>
                     <div className="flex items-baseline gap-2">
-                      <span className="font-bold text-white text-sm tracking-tight">
+                      <span className="font-bold text-stone-900 text-sm tracking-tight">
                         ${effectiveLastPrice.toFixed(2)}
                       </span>
                     </div>

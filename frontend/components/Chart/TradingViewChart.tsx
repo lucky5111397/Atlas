@@ -38,7 +38,7 @@ export class Example extends Component<{
     return (
       <TradingViewStockChartWidget
         symbol={this.props.symbol || 'BINANCE:ETHUSDT'}
-        theme={this.props.theme || 'Dark'}
+        theme={this.props.theme || 'Light'}
         range={this.props.range || '12m'}
         autosize={true}
         allow_symbol_change={true}
@@ -97,7 +97,7 @@ const RANGE_PRESETS = ['1d', '5d', '1m', '3m', '6m', '12m', 'all'] as const;
 export const TradingViewChart: React.FC<TradingViewChartProps> = ({
   symbol: initialSymbol = 'BINANCE:ETHUSDT',
   range: initialRange = '12m',
-  theme = 'Dark',
+  theme = 'Light',
   height = '100%',
   embedded = false,
   onSymbolChange
@@ -271,41 +271,41 @@ export const TradingViewChart: React.FC<TradingViewChartProps> = ({
   return (
     <div
       ref={containerRef}
-      className={`relative w-full h-full bg-[#09090b] flex flex-col ${
+      className={`relative w-full h-full bg-[#fffdf9] flex flex-col ${
         isFullscreen ? 'fixed inset-0 z-50 rounded-none' : ''
-      } ${!embedded ? 'rounded-xl overflow-hidden border border-zinc-800/80 shadow-2xl' : ''}`}
+      } ${!embedded ? 'rounded-xl overflow-hidden border border-stone-200 shadow-sm' : ''}`}
       style={{ height: isFullscreen ? '100vh' : height }}
     >
       {/* 1. Header Toolbar */}
-      <div className="flex flex-wrap items-center justify-between px-3 py-2 bg-zinc-950/95 border-b border-zinc-800/70 text-xs font-mono gap-2">
+      <div className="flex flex-wrap items-center justify-between px-3 py-2 bg-[#faf6ef] border-b border-stone-200 text-xs font-mono gap-2">
         {embedded ? (
           <div className="flex items-center gap-2">
-            <div className="flex items-center gap-1.5 px-2 py-0.5 rounded bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 text-[11px] font-medium">
-              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+            <div className="flex items-center gap-1.5 px-2 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-700 text-[11px] font-medium">
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
               <span>TV Stock Widget</span>
             </div>
-            <span className="text-[11px] text-zinc-300 font-semibold px-2 py-0.5 rounded bg-zinc-900 border border-zinc-800">
+            <span className="text-[11px] text-stone-800 font-semibold px-2 py-0.5 rounded bg-[#fffdf9] border border-stone-200">
               {activeSymbol}
             </span>
           </div>
         ) : (
           /* Standalone Full Telemetry */
           <div className="flex items-center gap-3 flex-wrap">
-            <div className="flex items-center gap-2 px-2 py-0.5 rounded bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 text-[11px] font-semibold">
-              <Radio className="w-3 h-3 animate-pulse text-emerald-400" />
+            <div className="flex items-center gap-2 px-2 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-700 text-[11px] font-semibold">
+              <Radio className="w-3 h-3 animate-pulse text-emerald-600" />
               <span>BACKPACK API V1</span>
-              {latencyMs !== null && <span className="text-[10px] text-zinc-400">({latencyMs}ms)</span>}
+              {latencyMs !== null && <span className="text-[10px] text-stone-500">({latencyMs}ms)</span>}
             </div>
 
             <div className="flex items-center gap-2">
-              <span className="text-zinc-400 text-[11px] uppercase tracking-wider">{bpSymbol}:</span>
+              <span className="text-stone-500 text-[11px] uppercase tracking-wider">{bpSymbol}:</span>
               <span
                 className={`text-sm font-bold tracking-tight transition-colors duration-300 ${
                   priceFlash === 'up'
-                    ? 'text-emerald-400 bg-emerald-500/20 px-1 rounded'
+                    ? 'text-emerald-700 bg-emerald-100 px-1 rounded'
                     : priceFlash === 'down'
-                    ? 'text-rose-400 bg-rose-500/20 px-1 rounded'
-                    : 'text-white'
+                    ? 'text-rose-700 bg-rose-100 px-1 rounded'
+                    : 'text-stone-900'
                 }`}
               >
                 ${bpTicker.lastPrice.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
@@ -313,8 +313,8 @@ export const TradingViewChart: React.FC<TradingViewChartProps> = ({
               <span
                 className={`text-[11px] px-1.5 py-0.5 rounded flex items-center gap-0.5 ${
                   bpTicker.priceChangePercent >= 0
-                    ? 'text-emerald-400 bg-emerald-500/10'
-                    : 'text-rose-400 bg-rose-500/10'
+                    ? 'text-emerald-700 bg-emerald-50'
+                    : 'text-rose-700 bg-rose-50'
                 }`}
               >
                 {bpTicker.priceChangePercent >= 0 ? (
@@ -327,22 +327,22 @@ export const TradingViewChart: React.FC<TradingViewChartProps> = ({
               </span>
             </div>
 
-            <div className="hidden lg:flex items-center gap-3 pl-2 border-l border-zinc-800 text-[11px] text-zinc-400">
+            <div className="hidden lg:flex items-center gap-3 pl-2 border-l border-stone-200 text-[11px] text-stone-600">
               <div>
-                <span className="text-zinc-500 mr-1">24h H:</span>
-                <span className="text-zinc-200">${bpTicker.high24h.toLocaleString()}</span>
+                <span className="text-stone-500 mr-1">24h H:</span>
+                <span className="text-stone-900">${bpTicker.high24h.toLocaleString()}</span>
               </div>
               <div>
-                <span className="text-zinc-500 mr-1">24h L:</span>
-                <span className="text-zinc-200">${bpTicker.low24h.toLocaleString()}</span>
+                <span className="text-stone-500 mr-1">24h L:</span>
+                <span className="text-stone-900">${bpTicker.low24h.toLocaleString()}</span>
               </div>
               <div>
-                <span className="text-zinc-500 mr-1">24h Vol:</span>
-                <span className="text-zinc-200">{bpTicker.volume24h.toFixed(1)}</span>
+                <span className="text-stone-500 mr-1">24h Vol:</span>
+                <span className="text-stone-900">{bpTicker.volume24h.toFixed(1)}</span>
               </div>
               <div>
-                <span className="text-zinc-500 mr-1">Trades:</span>
-                <span className="text-zinc-200">{bpTicker.trades.toLocaleString()}</span>
+                <span className="text-stone-500 mr-1">Trades:</span>
+                <span className="text-stone-900">{bpTicker.trades.toLocaleString()}</span>
               </div>
             </div>
           </div>
@@ -354,7 +354,7 @@ export const TradingViewChart: React.FC<TradingViewChartProps> = ({
             <select
               value={activeSymbol}
               onChange={(e) => handleSymbolSelect(e.target.value)}
-              className="bg-zinc-900 border border-zinc-700 hover:border-zinc-600 rounded px-2.5 py-1 text-white text-[11px] font-mono focus:outline-none focus:ring-1 focus:ring-emerald-400"
+              className="bg-[#fffdf9] border border-stone-200 hover:border-stone-300 rounded px-2.5 py-1 text-stone-900 text-[11px] font-mono focus:outline-none focus:ring-1 focus:ring-[#d95338]"
             >
               {SYMBOL_PRESETS.map((p) => (
                 <option key={p.value} value={p.value}>
@@ -365,14 +365,14 @@ export const TradingViewChart: React.FC<TradingViewChartProps> = ({
           )}
 
           {/* Range Selector */}
-          <div className="flex items-center bg-zinc-900 rounded border border-zinc-800 p-0.5">
+          <div className="flex items-center bg-[#f3ede3] rounded border border-stone-200 p-0.5">
             {RANGE_PRESETS.map((r) => (
               <button
                 key={r}
                 type="button"
                 onClick={() => setActiveRange(r)}
                 className={`px-1.5 py-0.5 text-[10px] rounded font-medium transition ${
-                  activeRange === r ? 'bg-zinc-700 text-white shadow-sm' : 'text-zinc-400 hover:text-zinc-200'
+                  activeRange === r ? 'bg-stone-900 text-[#fffdf9] shadow-sm' : 'text-stone-600 hover:text-stone-900'
                 }`}
               >
                 {r.toUpperCase()}
@@ -386,8 +386,8 @@ export const TradingViewChart: React.FC<TradingViewChartProps> = ({
             onClick={() => setShowTapeDrawer(!showTapeDrawer)}
             className={`flex items-center gap-1 px-2 py-1 rounded text-[11px] transition ${
               showTapeDrawer
-                ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30'
-                : 'bg-zinc-900 text-zinc-400 hover:text-white border border-zinc-800'
+                ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                : 'bg-[#fffdf9] text-stone-600 hover:text-stone-900 border border-stone-200'
             }`}
             title="Toggle Live Backpack Trades Feed"
           >
@@ -399,17 +399,17 @@ export const TradingViewChart: React.FC<TradingViewChartProps> = ({
           <button
             type="button"
             onClick={handleManualRefresh}
-            className="p-1 rounded bg-zinc-900 hover:bg-zinc-800 text-zinc-400 hover:text-white border border-zinc-800 transition"
+            className="p-1 rounded bg-[#fffdf9] hover:bg-[#f3ede3] text-stone-600 hover:text-stone-900 border border-stone-200 transition"
             title="Refresh Backpack API"
           >
-            <RefreshCw className={`w-3.5 h-3.5 ${isRefreshing ? 'animate-spin text-emerald-400' : ''}`} />
+            <RefreshCw className={`w-3.5 h-3.5 ${isRefreshing ? 'animate-spin text-emerald-600' : ''}`} />
           </button>
 
           {/* Fullscreen */}
           <button
             type="button"
             onClick={toggleFullscreen}
-            className="p-1 rounded bg-zinc-900 hover:bg-zinc-800 text-zinc-400 hover:text-white border border-zinc-800 transition"
+            className="p-1 rounded bg-[#fffdf9] hover:bg-[#f3ede3] text-stone-600 hover:text-stone-900 border border-stone-200 transition"
             title={isFullscreen ? 'Exit Fullscreen' : 'Fullscreen'}
           >
             {isFullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
@@ -420,7 +420,7 @@ export const TradingViewChart: React.FC<TradingViewChartProps> = ({
       {/* 2. Main Workspace: TradingViewStockChartWidget & Live Tape Drawer */}
       <div className="relative flex-1 w-full min-h-[420px] flex overflow-hidden">
         {/* TradingViewStockChartWidget Container */}
-        <div className="relative flex-1 w-full h-full bg-[#09090b] tradingview-react-wrapper">
+        <div className="relative flex-1 w-full h-full bg-[#fffdf9] tradingview-react-wrapper">
           <style jsx global>{`
             .tradingview-react-wrapper {
               position: relative;
@@ -445,7 +445,7 @@ export const TradingViewChart: React.FC<TradingViewChartProps> = ({
             Official react-tradingview-components TradingViewStockChartWidget:
             <TradingViewStockChartWidget
               symbol='NASDAQ:AAPL'
-              theme='Dark'
+              theme='Light'
               range='12m'
             />
           */}
@@ -461,30 +461,30 @@ export const TradingViewChart: React.FC<TradingViewChartProps> = ({
             hide_legend={false}
             save_image={true}
             withdateranges={true}
-            toolbar_bg="#09090b"
+            toolbar_bg="#fffdf9"
           />
         </div>
 
         {/* 3. Live Backpack Trades Feed Overlay / Drawer */}
         {showTapeDrawer && (
-          <div className="w-64 bg-zinc-950/95 border-l border-zinc-800 flex flex-col text-xs font-mono shadow-2xl z-20 transition-all">
-            <div className="flex items-center justify-between px-3 py-2 border-b border-zinc-800 bg-zinc-900/80">
-              <div className="flex items-center gap-1.5 text-zinc-300 font-semibold">
-                <Activity className="w-3.5 h-3.5 text-emerald-400" />
+          <div className="w-64 bg-[#fffdf9] border-l border-stone-200 flex flex-col text-xs font-mono shadow-lg z-20 transition-all">
+            <div className="flex items-center justify-between px-3 py-2 border-b border-stone-200 bg-[#faf6ef]">
+              <div className="flex items-center gap-1.5 text-stone-800 font-semibold">
+                <Activity className="w-3.5 h-3.5 text-emerald-600" />
                 <span>Live Backpack Tape</span>
               </div>
-              <span className="text-[10px] text-zinc-500">{bpSymbol}</span>
+              <span className="text-[10px] text-stone-500">{bpSymbol}</span>
             </div>
 
-            <div className="grid grid-cols-3 px-3 py-1 text-[10px] text-zinc-500 border-b border-zinc-800/60 uppercase">
+            <div className="grid grid-cols-3 px-3 py-1 text-[10px] text-stone-500 border-b border-stone-200 uppercase">
               <span>Price</span>
               <span className="text-right">Size</span>
               <span className="text-right">Time</span>
             </div>
 
-            <div className="flex-1 overflow-y-auto divide-y divide-zinc-900/60 p-1">
+            <div className="flex-1 overflow-y-auto divide-y divide-stone-100 p-1">
               {bpTrades.length === 0 ? (
-                <div className="text-center py-6 text-zinc-500 text-[11px]">
+                <div className="text-center py-6 text-stone-500 text-[11px]">
                   Listening to public trades...
                 </div>
               ) : (
@@ -498,25 +498,25 @@ export const TradingViewChart: React.FC<TradingViewChartProps> = ({
                   return (
                     <div
                       key={trade.id}
-                      className="grid grid-cols-3 px-2 py-1 text-[11px] hover:bg-zinc-900/60 rounded transition"
+                      className="grid grid-cols-3 px-2 py-1 text-[11px] hover:bg-[#faf6ef] rounded transition"
                     >
-                      <span className={isBuy ? 'text-emerald-400 font-medium' : 'text-rose-400 font-medium'}>
+                      <span className={isBuy ? 'text-emerald-600 font-medium' : 'text-rose-600 font-medium'}>
                         ${parseFloat(trade.price).toFixed(2)}
                       </span>
-                      <span className="text-right text-zinc-300">
+                      <span className="text-right text-stone-700">
                         {parseFloat(trade.quantity).toFixed(4)}
                       </span>
-                      <span className="text-right text-zinc-500 text-[10px]">{timeStr}</span>
+                      <span className="text-right text-stone-500 text-[10px]">{timeStr}</span>
                     </div>
                   );
                 })
               )}
             </div>
 
-            <div className="p-2 border-t border-zinc-800 text-[10px] text-zinc-500 flex items-center justify-between">
+            <div className="p-2 border-t border-stone-200 text-[10px] text-stone-500 flex items-center justify-between">
               <span>Streaming from Backpack</span>
-              <span className="flex items-center gap-1 text-emerald-400">
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-ping" />
+              <span className="flex items-center gap-1 text-emerald-600">
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-ping" />
                 Live
               </span>
             </div>

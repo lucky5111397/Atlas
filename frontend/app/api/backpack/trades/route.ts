@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { findCryptoAsset } from '@/lib/cryptoAssets';
+import { findCryptoAsset, isBackpackSupportedSymbol } from '@/lib/cryptoAssets';
 import { requireServerFirebaseAuth } from '@/lib/verifyServerAuth';
 
 export async function GET(req: NextRequest) {
@@ -12,18 +12,20 @@ export async function GET(req: NextRequest) {
   const asset = findCryptoAsset(cleanSymbol);
 
   // 1. Try Backpack API trades
-  try {
-    const res = await fetch(`https://api.backpack.exchange/api/v1/trades?symbol=${asset.bpSymbol}&limit=${limit}`, {
-      headers: { 'User-Agent': 'Atlas-Client/1.0' },
-      cache: 'no-store'
-    });
-    if (res.ok) {
-      const data = await res.json();
-      if (Array.isArray(data) && data.length > 0) {
-        return NextResponse.json(data);
+  if (isBackpackSupportedSymbol(asset.bpSymbol)) {
+    try {
+      const res = await fetch(`https://api.backpack.exchange/api/v1/trades?symbol=${asset.bpSymbol}&limit=${limit}`, {
+        headers: { 'User-Agent': 'Atlas-Client/1.0' },
+        cache: 'no-store'
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (Array.isArray(data) && data.length > 0) {
+          return NextResponse.json(data);
+        }
       }
-    }
-  } catch {}
+    } catch {}
+  }
 
   // 2. Try Binance Public API trades
   try {

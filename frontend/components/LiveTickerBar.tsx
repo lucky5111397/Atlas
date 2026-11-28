@@ -114,38 +114,38 @@ export const LiveTickerBar: React.FC = () => {
   }, []);
 
   return (
-    <div className="cohere-announcement-bar relative z-50 bg-zinc-950/60 backdrop-blur-md overflow-hidden py-1">
+    <div className="cohere-announcement-bar relative z-50 bg-[#f6f1e9]/95 backdrop-blur-md overflow-hidden py-1">
       <div className="max-w-[1600px] w-full mx-auto flex items-center justify-between gap-4 font-mono text-[11px]">
         {/* Marquee / Scrollable Live Ticker Section */}
         <div className="flex items-center gap-3 overflow-x-auto scrollbar-none py-0.5">
           <span className="cohere-chip-coral !py-0.5 !px-2 !text-[10px] shrink-0 flex items-center gap-1">
-            <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-ping" />
+            <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-ping" />
             BACKPACK L2 LIVE
           </span>
 
-          <div className="flex items-center gap-5 text-muted shrink-0">
+          <div className="flex items-center gap-5 text-stone-600 shrink-0">
             {tickers.map((item) => {
               const isPositive = item.change >= 0;
               return (
                 <span
                   key={item.symbol}
-                  className={`text-white font-medium transition-colors duration-300 flex items-center gap-1.5 ${
+                  className={`font-medium transition-colors duration-300 flex items-center gap-1.5 ${
                     item.direction === 'up'
-                      ? 'text-emerald-300'
+                      ? 'text-emerald-700'
                       : item.direction === 'down'
-                      ? 'text-rose-300'
-                      : ''
+                      ? 'text-rose-700'
+                      : 'text-stone-900'
                   }`}
                 >
-                  <span className="text-zinc-300 font-semibold">{item.label}:</span>
-                  <span className="font-mono text-white">
+                  <span className="text-stone-600 font-semibold">{item.label}:</span>
+                  <span className="font-mono text-stone-900">
                     ${item.price < 1 ? item.price.toFixed(4) : item.price.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                   </span>
                   <span
                     className={`font-mono text-[10px] px-1 rounded ${
                       isPositive
-                        ? 'text-emerald-400 bg-emerald-500/10 border border-emerald-500/20'
-                        : 'text-rose-400 bg-rose-500/10 border border-rose-500/20'
+                        ? 'text-emerald-700 bg-emerald-50 border border-emerald-200'
+                        : 'text-rose-700 bg-rose-50 border border-rose-200'
                     }`}
                   >
                     {isPositive ? `+${item.change.toFixed(2)}%` : `${item.change.toFixed(2)}%`}
@@ -157,15 +157,15 @@ export const LiveTickerBar: React.FC = () => {
         </div>
 
         {/* Live Matching Engine Telemetry on Right */}
-        <div className="hidden lg:flex items-center gap-4 text-muted shrink-0 text-[11px]">
+        <div className="hidden lg:flex items-center gap-4 text-stone-600 shrink-0 text-[11px]">
           <span className="flex items-center gap-1.5">
-            <Activity className="w-3 h-3 text-emerald-400 animate-pulse" />
-            <span>Matching Engine: <strong className="text-emerald-400 font-mono">&lt; {latency} ms</strong></span>
+            <Activity className="w-3 h-3 text-emerald-600 animate-pulse" />
+            <span>Matching Engine: <strong className="text-emerald-700 font-mono">&lt; {latency} ms</strong></span>
           </span>
-          <span className="text-zinc-700">•</span>
+          <span className="text-stone-300">•</span>
           <span className="flex items-center gap-1">
-            <ShieldCheck className="w-3 h-3 text-emerald-400" />
-            <span>EVM Escrow: <strong className="text-white font-semibold">Active</strong></span>
+            <ShieldCheck className="w-3 h-3 text-emerald-600" />
+            <span>EVM Escrow: <strong className="text-stone-900 font-semibold">Active</strong></span>
           </span>
         </div>
       </div>

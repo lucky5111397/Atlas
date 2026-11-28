@@ -3,6 +3,7 @@
 import React, { Suspense, useEffect } from 'react';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { ShieldCheck } from 'lucide-react';
+import { AtlasBrandIcon } from './AtlasBrandIcon';
 import { useAuth } from '../context/AuthContext';
 import { GoogleAuthButton, GoogleAuthNotice } from './GoogleAuthButton';
 
@@ -17,40 +18,50 @@ function getSafeRedirectTarget(rawNext: string | null): string {
 const AuthLoadingScreen: React.FC<{ label?: string }> = ({
   label = 'Restoring session...'
 }) => (
-  <div className="min-h-screen flex flex-col items-center justify-center px-4 bg-[#0b0c0e] text-[#f3f4f6]">
-    <div className="flex flex-col items-center gap-4 text-center">
+  <div className="min-h-screen flex flex-col items-center justify-center px-4 bg-[#B5C4A8] p-3 sm:p-5 text-[#141614]">
+    <div
+      className="w-full min-h-[calc(100vh-24px)] sm:min-h-[calc(100vh-40px)] rounded-[24px] flex flex-col items-center justify-center gap-4 text-center border border-white/75 shadow-sm"
+      style={{
+        background: 'linear-gradient(180deg, #FDFDFC 0%, #F5F6F4 48%, #E7EAE6 100%)'
+      }}
+    >
       <progress aria-label={label} className="loading-spinner" />
-      <p className="text-xs font-mono text-zinc-400">{label}</p>
+      <p className="text-xs font-mono text-stone-500">{label}</p>
     </div>
   </div>
 );
 
 const SignInScreen: React.FC = () => (
-  <div className="min-h-screen flex flex-col items-center justify-center px-4 bg-[#0b0c0e] text-[#f3f4f6]">
-    <div className="w-full max-w-md space-y-4">
-      <div className="bg-[#121316] border border-[#23252c] rounded-2xl p-6 sm:p-8 space-y-6 shadow-2xl text-center">
-        <div className="flex flex-col items-center gap-3">
-          <div className="w-11 h-11 rounded-xl bg-[#1a1b20] border border-[#23252c] flex items-center justify-center">
-            <img src="/globe.svg" alt="Atlas Protocol" className="w-6 h-6 object-contain" />
+  <div className="min-h-screen flex flex-col items-center justify-center px-4 bg-[#B5C4A8] p-3 sm:p-5 text-[#141614]">
+    <div
+      className="w-full min-h-[calc(100vh-24px)] sm:min-h-[calc(100vh-40px)] rounded-[24px] flex flex-col items-center justify-center px-4 border border-white/75 shadow-[0_24px_80px_rgba(26,36,22,0.12)]"
+      style={{
+        background: 'linear-gradient(180deg, #FDFDFC 0%, #F5F6F4 48%, #E7EAE6 100%)'
+      }}
+    >
+      <div className="w-full max-w-md space-y-4">
+        <div className="bg-white/85 backdrop-blur-xl border border-white rounded-[24px] p-6 sm:p-8 space-y-6 shadow-[0_18px_50px_rgba(20,28,20,0.08)] text-center">
+          <div className="flex flex-col items-center gap-3">
+            <AtlasBrandIcon sizeClass="w-11 h-11" />
+            <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#EFF5EE] border border-[#6EA274]/40 text-[10px] font-mono uppercase tracking-wider text-[#3B6B40]">
+              <ShieldCheck aria-hidden="true" className="w-3 h-3" />
+              <span>Firebase App Authentication</span>
+            </div>
+            <h1 className="text-2xl font-semibold tracking-[-0.03em] text-stone-900">
+              Sign in to Atlas
+            </h1>
+            <p className="text-xs sm:text-sm text-stone-500 leading-relaxed max-w-sm">
+              Continue with your Google account via Firebase to access live Markets, the Portfolio Terminal, and your analytics workspace.
+            </p>
           </div>
-          <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-blue-500/10 border border-blue-500/20 text-[10px] font-mono uppercase tracking-wider text-blue-300">
-            <ShieldCheck aria-hidden="true" className="w-3 h-3" />
-            <span>Authentication Required</span>
+
+          <div className="flex justify-center pt-1">
+            <GoogleAuthButton variant="mobile" />
           </div>
-          <h1 className="text-2xl font-semibold tracking-[-0.03em] text-white">
-            Sign in to Atlas
-          </h1>
-          <p className="text-xs text-zinc-400 leading-relaxed max-w-sm">
-            Continue with your Google account to access the trading terminal, saved strategies, order history, and escrow controls.
-          </p>
         </div>
 
-        <div className="flex justify-center pt-1">
-          <GoogleAuthButton variant="mobile" />
-        </div>
+        <GoogleAuthNotice />
       </div>
-
-      <GoogleAuthNotice />
     </div>
   </div>
 );

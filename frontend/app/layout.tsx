@@ -1,26 +1,33 @@
 import './globals.css';
 import type { Metadata } from 'next';
-import Link from 'next/link';
-import {
-  ArrowUpRight,
-  Activity,
-  ShieldCheck,
-  Globe
-} from 'lucide-react';
+import { Inter_Tight, JetBrains_Mono } from 'next/font/google';
 import { WalletProvider } from '../context/WalletContext';
 import { AuthProvider } from '../context/AuthContext';
 import { AuthGate } from '../components/AuthGate';
-import { LiveTickerBar } from '../components/LiveTickerBar';
-import { ConditionalFooter } from '../components/ConditionalFooter';
-import { ConditionalNavbar } from '../components/ConditionalNavbar';
+import { AppChromeShell } from '../components/AppChromeShell';
+
+const interTight = Inter_Tight({
+  subsets: ['latin'],
+  weight: ['400', '500', '600', '700'],
+  variable: '--font-inter-tight',
+  display: 'swap'
+});
+
+const jetbrainsMono = JetBrains_Mono({
+  subsets: ['latin'],
+  weight: ['400', '500', '600'],
+  variable: '--font-jetbrains-mono',
+  display: 'swap'
+});
 
 export const metadata: Metadata = {
-  title: 'Atlas | Enterprise Quantitative Crypto Protocol & Guarded Escrow',
-  description: 'Controlled enterprise AI trading infrastructure with on-chain hard caps, live Backpack Exchange orderbook, and non-custodial EVM escrow.',
+  title: 'Atlas',
+  description:
+    'Take full control of your crypto assets with real-time portfolio telemetry, analytics, and guarded execution.',
   icons: {
-    icon: '/globe.svg',
-    shortcut: '/globe.svg',
-    apple: '/globe.svg',
+    icon: '/atlas-icon.svg',
+    shortcut: '/atlas-icon.svg',
+    apple: '/atlas-icon.svg',
   },
 };
 
@@ -30,24 +37,12 @@ export default function RootLayout({
   children: React.ReactNode;
 }) {
   return (
-    <html lang="en" className="dark">
-      <body className="bg-[#0b0c0e] min-h-screen text-[#f3f4f6] flex flex-col font-sans selection:bg-blue-500/20 selection:text-blue-400 relative overflow-x-hidden">
+    <html lang="en" className={`light ${interTight.variable} ${jetbrainsMono.variable}`}>
+      <body className="bg-[#fbf8f3] min-h-screen text-[#1c1917] flex flex-col font-sans selection:bg-emerald-700/15 selection:text-stone-900 relative overflow-x-clip">
         <AuthProvider>
           <WalletProvider>
             <AuthGate>
-              {/* Top live dynamic ticker marquee bar */}
-              <LiveTickerBar />
-
-              {/* Authenticated Navbar */}
-              <ConditionalNavbar />
-
-              {/* Main Content Workspace */}
-              <main className="flex-1 max-w-[1600px] w-full mx-auto px-4 sm:px-6 lg:px-8 pt-4 pb-12 relative z-10">
-                {children}
-              </main>
-
-              {/* Conditional Footer (Hidden on /terminal, /automation, /builder) */}
-              <ConditionalFooter />
+              <AppChromeShell>{children}</AppChromeShell>
             </AuthGate>
           </WalletProvider>
         </AuthProvider>

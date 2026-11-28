@@ -24,13 +24,13 @@ export const TriggerInput: React.FC<TriggerInputProps> = ({ value, onChange, cur
     <div className="cohere-card-console p-5 space-y-4 font-sans">
       <div className="flex items-center justify-between">
         <div className="flex items-center space-x-2.5">
-          <span className="flex h-6 w-6 items-center justify-center rounded-lg bg-console-elevated text-coral font-bold text-xs border border-console-border font-mono">
+          <span className="flex h-6 w-6 items-center justify-center rounded-lg bg-[#f3ede3] text-coral font-bold text-xs border border-stone-200 font-mono">
             1
           </span>
-          <h3 className="font-medium text-white text-sm">Trigger Condition</h3>
+          <h3 className="font-medium text-stone-900 text-sm">Trigger Condition</h3>
         </div>
-        <div className="text-xs text-muted font-mono">
-          ETH: <span className="text-white font-semibold">${currentPrice.toFixed(2)}</span>
+        <div className="text-xs text-stone-500 font-mono">
+          ETH: <span className="text-stone-900 font-semibold">${currentPrice.toFixed(2)}</span>
         </div>
       </div>
 
@@ -40,11 +40,11 @@ export const TriggerInput: React.FC<TriggerInputProps> = ({ value, onChange, cur
           onClick={() => handleTypeChange('PRICE_BELOW')}
           className={`flex items-center justify-center gap-2 p-3 rounded-lg border transition text-xs font-semibold ${
             value.type === 'PRICE_BELOW'
-              ? 'bg-console-elevated border-coral/60 text-coral shadow-sm'
-              : 'bg-transparent border-console-border text-muted hover:text-white hover:border-muted'
+              ? 'bg-orange-50 border-coral text-coral shadow-sm'
+              : 'bg-[#faf6ef] border-stone-200 text-stone-600 hover:text-stone-900 hover:border-stone-300'
           }`}
         >
-          <ArrowDownCircle className="w-3.5 h-3.5 text-emerald-400" />
+          <ArrowDownCircle className="w-3.5 h-3.5 text-emerald-600" />
           Price drops below
         </button>
 
@@ -53,21 +53,21 @@ export const TriggerInput: React.FC<TriggerInputProps> = ({ value, onChange, cur
           onClick={() => handleTypeChange('PRICE_ABOVE')}
           className={`flex items-center justify-center gap-2 p-3 rounded-lg border transition text-xs font-semibold ${
             value.type === 'PRICE_ABOVE'
-              ? 'bg-console-elevated border-coral/60 text-coral shadow-sm'
-              : 'bg-transparent border-console-border text-muted hover:text-white hover:border-muted'
+              ? 'bg-orange-50 border-coral text-coral shadow-sm'
+              : 'bg-[#faf6ef] border-stone-200 text-stone-600 hover:text-stone-900 hover:border-stone-300'
           }`}
         >
-          <ArrowUpCircle className="w-3.5 h-3.5 text-rose-400" />
+          <ArrowUpCircle className="w-3.5 h-3.5 text-rose-600" />
           Price rises above
         </button>
       </div>
 
       <div>
-        <label className="block text-xs text-muted mb-1.5 font-mono uppercase tracking-[0.28px]">
+        <label className="block text-xs text-stone-500 mb-1.5 font-mono uppercase tracking-[0.28px]">
           Target Price
         </label>
         <div className="relative rounded-lg">
-          <span className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-muted font-mono text-xs">
+          <span className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-stone-500 font-mono text-xs">
             $
           </span>
           <input
@@ -75,9 +75,9 @@ export const TriggerInput: React.FC<TriggerInputProps> = ({ value, onChange, cur
             value={value.targetPrice || ''}
             onChange={handlePriceChange}
             placeholder="3050"
-            className="block w-full pl-8 pr-16 py-2.5 bg-console-elevated border border-console-border rounded-lg text-white font-mono text-sm focus:outline-none focus:border-coral transition"
+            className="block w-full pl-8 pr-16 py-2.5 bg-[#faf6ef] border border-stone-200 rounded-lg text-stone-900 font-mono text-sm focus:outline-none focus:border-coral transition"
           />
-          <span className="absolute inset-y-0 right-0 pr-3.5 flex items-center pointer-events-none text-muted text-xs font-mono">
+          <span className="absolute inset-y-0 right-0 pr-3.5 flex items-center pointer-events-none text-stone-500 text-xs font-mono">
             USDC
           </span>
         </div>

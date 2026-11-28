@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { findCryptoAsset } from '@/lib/cryptoAssets';
+import { findCryptoAsset, isBackpackSupportedSymbol } from '@/lib/cryptoAssets';
 import { requireServerFirebaseAuth } from '@/lib/verifyServerAuth';
 
 export async function GET(req: NextRequest) {
@@ -11,35 +11,38 @@ export async function GET(req: NextRequest) {
   const asset = findCryptoAsset(cleanSymbol);
 
   // 1. Fetch authentic ticker directly from Backpack Exchange API
-  try {
-    const res = await fetch(`https://api.backpack.exchange/api/v1/ticker?symbol=${asset.bpSymbol}`, {
-      headers: { 'User-Agent': 'Atlas-Client/1.0' },
-      cache: 'no-store'
-    });
+  if (isBackpackSupportedSymbol(asset.bpSymbol)) {
+    try {
+      const res = await fetch(`https://api.backpack.exchange/api/v1/ticker?symbol=${asset.bpSymbol}`, {
+        headers: { 'User-Agent': 'Atlas-Client/1.0' },
+        cache: 'no-store'
+      });
 
-    if (res.ok) {
-      const data = await res.json();
-      if (data && (data.lastPrice || data.close)) {
-        const last = parseFloat(data.lastPrice || data.close);
-        const open = parseFloat(data.firstPrice || data.open) || last;
-        const change = last - open;
-        const changePct = open > 0 ? (change / open) * 100 : 0;
+      if (res.ok) {
+        const data = await res.json();
+        if (data && (data.lastPrice || data.close)) {
+          const last = parseFloat(data.lastPrice || data.close);
+          const open = parseFloat(data.firstPrice || data.open) || last;
+          const change = last - open;
+          const changePct = open > 0 ? (change / open) * 100 : 0;
 
-        return NextResponse.json({
-          symbol: asset.bpSymbol,
-          firstPrice: open.toString(),
-          lastPrice: last.toString(),
-          high: (data.high || last * 1.01).toString(),
-          low: (data.low || last * 0.99).toString(),
-          priceChange: change.toFixed(4),
-          priceChangePercent: changePct.toFixed(2),
-          volume: data.volume?.toString() || '0',
-          quoteVolume: data.quoteVolume?.toString() || '0',
-          trades: data.trades?.toString() || '0'
-        });
+          return NextResponse.json({
+            symbol: asset.bpSymbol,
+            firstPrice: open.toString(),
+            lastPrice: last.toString(),
+            high: (data.high || last * 1.01).toString(),
+            low: (data.low || last * 0.99).toString(),
+            priceChange: change.toFixed(4),
+            priceChangePercent: changePct.toFixed(2),
+            volume: data.volume?.toString() || '0',
+            quoteVolume: data.quoteVolume?.toString() || '0',
+            trades: data.trades?.toString() || '0',
+            source: 'backpack'
+          });
+        }
       }
-    }
-  } catch {}
+    } catch {}
+  }
 
   // 2. Fetch authentic ticker from Binance API for L1 & L2 tokens
   try {

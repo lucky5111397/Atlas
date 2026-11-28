@@ -26,17 +26,17 @@ const THEMES = {
     crosshair: '#71717a'
   },
   light: {
-    bg: '#ffffff',
-    panel: '#f4f4f5',
-    panelAlt: '#e4e4e7',
-    border: '#d4d4d8',
-    text: '#18181b',
-    textMuted: '#71717a',
-    accent: '#059669',
+    bg: '#fffdf9',
+    panel: '#faf6ef',
+    panelAlt: '#f3ede3',
+    border: '#e4ddd0',
+    text: '#1c1917',
+    textMuted: '#78716c',
+    accent: '#d95338',
     bull: '#059669',
     bear: '#e11d48',
-    grid: '#f0f0f2',
-    crosshair: '#71717a'
+    grid: '#efe9de',
+    crosshair: '#78716c'
   }
 };
 
@@ -176,7 +176,7 @@ export default function TradingViewStyleUI({
   initialSymbol = 'ETH_USDC',
   onPriceSelect
 }: TradingViewStyleUIProps) {
-  const [themeName, setThemeName] = useState<'dark' | 'light'>('dark');
+  const [themeName, setThemeName] = useState<'dark' | 'light'>('light');
   const T = THEMES[themeName];
 
   // Initial symbol index selection
@@ -494,14 +494,14 @@ export default function TradingViewStyleUI({
           style={{ background: searchOpen ? T.panelAlt : 'transparent' }}
         >
           <Search size={14} color={T.textMuted} />
-          <span className="font-bold text-xs tracking-tight text-white font-mono">{symbol.ticker}</span>
+          <span className="font-bold text-xs tracking-tight font-mono" style={{ color: T.text }}>{symbol.ticker}</span>
           <ChevronDown size={12} color={T.textMuted} />
         </button>
 
         {/* Live Backpack Badge */}
         {symbol.backpackSymbol && (
-          <span className="hidden sm:inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-400 font-mono border border-emerald-500/20 mr-1">
-            <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
+          <span className="hidden sm:inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-600 font-mono border border-emerald-500/25 mr-1">
+            <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span>
             BACKPACK DEX
           </span>
         )}
@@ -539,7 +539,7 @@ export default function TradingViewStyleUI({
                     style={{ background: realIdx === symbolIdx ? T.panelAlt : 'transparent' }}
                   >
                     <div>
-                      <div className="text-xs font-semibold text-white font-mono">{s.ticker}</div>
+                      <div className="text-xs font-semibold font-mono" style={{ color: T.text }}>{s.ticker}</div>
                       <div className="text-[11px]" style={{ color: T.textMuted }}>{s.name}</div>
                     </div>
                     <div className="text-xs font-mono font-medium" style={{ color: T.accent }}>
@@ -641,8 +641,8 @@ export default function TradingViewStyleUI({
 
         {/* Loading Spinner */}
         {isBackpackLoading && (
-          <div className="flex items-center gap-1.5 text-[11px] font-mono text-zinc-400 mr-2">
-            <RefreshCw size={13} className="animate-spin text-emerald-400" />
+          <div className="flex items-center gap-1.5 text-[11px] font-mono mr-2" style={{ color: T.textMuted }}>
+            <RefreshCw size={13} className="animate-spin text-emerald-600" />
             <span className="hidden md:inline">Backpack Sync</span>
           </div>
         )}
@@ -673,7 +673,7 @@ export default function TradingViewStyleUI({
                     className="flex-1 text-xs py-1.5 rounded capitalize font-medium transition"
                     style={{
                       background: themeName === t ? T.accent : T.panelAlt,
-                      color: themeName === t ? '#09090b' : T.text
+                      color: themeName === t ? '#ffffff' : T.text
                     }}
                   >
                     {t}
@@ -759,7 +759,8 @@ export default function TradingViewStyleUI({
             type="button"
             title="Clear All Drawings"
             onClick={() => setDrawings([])}
-            className="p-2 rounded mt-1 transition hover:bg-surface-elevated text-zinc-400 hover:text-white"
+            className="p-2 rounded mt-1 transition hover:bg-surface-elevated"
+            style={{ color: T.textMuted }}
           >
             <X size={15} />
           </button>
@@ -1037,7 +1038,7 @@ export default function TradingViewStyleUI({
                     transform: 'translateY(-50%)',
                     left: 2,
                     background: T.accent,
-                    color: '#09090b'
+                    color: '#ffffff'
                   }}
                 >
                   ${fmt(yToPrice(hover.y))}
@@ -1051,7 +1052,7 @@ export default function TradingViewStyleUI({
                   transform: 'translateY(-50%)',
                   left: 2,
                   background: last.close >= last.open ? T.bull : T.bear,
-                  color: '#09090b'
+                  color: '#ffffff'
                 }}
               >
                 ${fmt(last.close)}
@@ -1091,7 +1092,7 @@ export default function TradingViewStyleUI({
                     transform: 'translateX(-50%)',
                     top: 2,
                     background: T.accent,
-                    color: '#09090b'
+                    color: '#ffffff'
                   }}
                 >
                   {timeLabel(hover.idx, resolution, data[hover.idx]?.time)}
