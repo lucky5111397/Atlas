@@ -323,7 +323,7 @@ export function applyPaperTradeToState(
     cashBalanceUsd: roundUsd(cash),
     realizedPnlUsd: roundUsd(realizedPnl),
     positions,
-    trades: [trade, ...state.trades].slice(0, 100),
+    trades: [trade, ...state.trades].slice(0, 500),
     updatedAt: now,
     version: (state.version ?? 0) + 1
   };

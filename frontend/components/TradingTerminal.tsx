@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { AnimatePresence, motion } from 'framer-motion';
 import { Zap } from 'lucide-react';
@@ -51,17 +51,18 @@ export const TradingTerminal: React.FC = () => {
     events,
     pendingTrades,
     agentConfig,
+    killSwitchActive,
     actionError,
     refreshStatus,
     approveTrade,
     rejectTrade,
-    triggerKillSwitch
+    toggleKillSwitch
   } = useContractEvents();
 
   const [tvSymbol, setTvSymbol] = useState(DEFAULT_CRYPTO_ASSET.tvSymbol);
   const [timeframe, setTimeframe] = useState<ChartTf>('1d');
   const [externalPriceInput, setExternalPriceInput] = useState('');
-  const [isKilled, setIsKilled] = useState(false);
+  const [isTogglingKill, setIsTogglingKill] = useState(false);
   const [isRulesModalOpen, setIsRulesModalOpen] = useState(false);
   const [toastMessage, setToastMessage] = useState<{
     text: string;
@@ -149,6 +150,28 @@ export const TradingTerminal: React.FC = () => {
     [paper.portfolio, livePriceMap]
   );
 
+  // Reflect every manual or AI paper trade onto live market price, chart candles & order book
+  const seenPaperTradeIdsRef = useRef<Set<string> | null>(null);
+  useEffect(() => {
+    const trades = paper.portfolio.trades || [];
+    if (seenPaperTradeIdsRef.current === null) {
+      seenPaperTradeIdsRef.current = new Set(trades.map((t) => t.id));
+      return;
+    }
+    const newTrades = trades.filter((t) => !seenPaperTradeIdsRef.current!.has(t.id));
+    if (newTrades.length === 0) return;
+    for (const tr of [...newTrades].reverse()) {
+      seenPaperTradeIdsRef.current.add(tr.id);
+      feeds.applyTradeImpact({
+        symbol: tr.symbol,
+        side: tr.side,
+        quantity: tr.quantity,
+        notionalUsd: tr.notionalUsd,
+        price: tr.price
+      });
+    }
+  }, [paper.portfolio.trades, feeds.applyTradeImpact]);
+
   const bestAsk = feeds.asks[0]?.price || displayPrice;
   const bestBid = feeds.bids[0]?.price || displayPrice;
   const isLiveWs = backpack.isWsConnected || feeds.isWsConnected;
@@ -161,13 +184,40 @@ export const TradingTerminal: React.FC = () => {
     : `${vaultAddress.slice(0, 6)}...${vaultAddress.slice(-4)}`;
 
   const handleKillSwitch = async () => {
-    const ok = await triggerKillSwitch();
-    if (ok) {
-      setIsKilled(true);
-      showToast('EMERGENCY KILL-SWITCH TRIGGERED: Escrow halted', 'error');
-    } else {
-      showToast(actionError || 'Failed to trigger kill switch', 'error');
+    if (isTogglingKill) return;
+    setIsTogglingKill(true);
+    const nextActive = !killSwitchActive;
+    try {
+      const result = await toggleKillSwitch(nextActive, livePriceMap);
+      if (result.ok) {
+        await Promise.all([refreshStatus(), paper.refreshPortfolio()]);
+        if (result.active) {
+          showToast(
+            `KILL SWITCH ON: closed ${result.closedPositionsCount ?? 0} trade(s), cancelled ${
+              result.cancelledOrdersCount ?? 0
+            } order(s), halted ${result.deactivatedCount ?? 0} rule(s)`,
+            'error'
+          );
+        } else {
+          showToast('KILL SWITCH OFF: Manual Spot & AI trading resumed', 'success');
+        }
+      } else {
+        showToast(result.error || actionError || 'Failed to toggle kill switch', 'error');
+      }
+    } finally {
+      setIsTogglingKill(false);
     }
+  };
+
+  const handleClosePositionFromChart = async (symbol: string, price: number) => {
+    const res = await paper.closePaperPosition(symbol, price);
+    if (res.success) {
+      await refreshStatus();
+      showToast(`Closed ${symbol} paper position @ $${formatAssetPrice(price, true)}`, 'success');
+    } else {
+      showToast(res.error || `Failed to close ${symbol}`, 'error');
+    }
+    return res;
   };
 
   return (
@@ -209,6 +259,12 @@ export const TradingTerminal: React.FC = () => {
               className="px-3 py-1 rounded-[6px] text-[12px] font-medium text-[#707A8A] hover:text-[#1E2329] transition-colors"
             >
               MCP
+            </Link>
+            <Link
+              href="/how-it-works"
+              className="px-3 py-1 rounded-[6px] text-[12px] font-medium text-[#707A8A] hover:text-[#1E2329] transition-colors"
+            >
+              How it Works
             </Link>
           </nav>
         </div>
@@ -274,18 +330,37 @@ export const TradingTerminal: React.FC = () => {
           <button
             type="button"
             onClick={() => void handleKillSwitch()}
-            disabled={isKilled}
-            className="px-3 py-1 rounded-[6px] bg-[#FDECEF] text-[#F6465D] hover:bg-rose-100 font-bold font-mono text-[11px] flex items-center space-x-1 transition-colors disabled:opacity-60"
+            disabled={isTogglingKill}
+            title={
+              killSwitchActive
+                ? 'Kill Switch is ON (click to resume trading)'
+                : 'Engage Kill Switch: cancels ALL AI & manual spot trades and halts trading'
+            }
+            className={`px-3 py-1 rounded-[6px] font-bold font-mono text-[11px] flex items-center space-x-1.5 transition-colors disabled:opacity-60 ${
+              killSwitchActive
+                ? 'bg-[#F6465D] text-white hover:bg-[#E03B52] shadow-sm'
+                : 'bg-[#FDECEF] text-[#F6465D] hover:bg-rose-100'
+            }`}
           >
-            <svg className="w-3 h-3 text-[#F6465D]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path
-                d="M18.364 5.636a9 9 0 010 12.728m0 0l-2.829-2.829m2.829 2.829L21 21M15.536 8.464a5 5 0 010 7.072m0 0l-2.829-2.829m-4.243 2.829a4.978 4.978 0 01-1.414-2.83m-1.414 5.658a9 9 0 01-2.167-9.238m7.824-2.167a1 1 0 111.414 1.414"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                strokeWidth="2.5"
-              />
-            </svg>
-            <span>{isKilled ? 'HALTED' : 'KILL SWITCH'}</span>
+            {killSwitchActive ? (
+              <span className="w-2 h-2 rounded-full bg-white animate-pulse" />
+            ) : (
+              <svg className="w-3 h-3 text-[#F6465D]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path
+                  d="M18.364 5.636a9 9 0 010 12.728m0 0l-2.829-2.829m2.829 2.829L21 21M15.536 8.464a5 5 0 010 7.072m0 0l-2.829-2.829m-4.243 2.829a4.978 4.978 0 01-1.414-2.83m-1.414 5.658a9 9 0 01-2.167-9.238m7.824-2.167a1 1 0 111.414 1.414"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  strokeWidth="2.5"
+                />
+              </svg>
+            )}
+            <span>
+              {isTogglingKill
+                ? 'UPDATING...'
+                : killSwitchActive
+                ? 'KILL SWITCH ON • RESUME'
+                : 'KILL SWITCH'}
+            </span>
           </button>
         </div>
       </header>
@@ -447,6 +522,8 @@ export const TradingTerminal: React.FC = () => {
             lastPrice={displayPrice}
             feedSource={feedSource}
             agentConfig={agentConfig}
+            paperPortfolio={paper.portfolio}
+            onClosePosition={handleClosePositionFromChart}
             onOpenRulesModal={() => setIsRulesModalOpen(true)}
           />
 
@@ -460,8 +537,10 @@ export const TradingTerminal: React.FC = () => {
             watchlistQuotes={feeds.watchlistQuotes}
             paperPortfolio={paper.portfolio}
             isPaperBusy={paper.isBusy}
+            killSwitchActive={killSwitchActive}
             onExecutePaperTrade={paper.executePaperTrade}
             onRunAiPaperAgent={paper.runAiPaperAgent}
+            onCancelPaperTrades={paper.cancelPaperTrades}
             agentConfig={agentConfig}
             onSelectAsset={handleSelectAsset}
             onOpenRulesModal={() => setIsRulesModalOpen(true)}

@@ -3,6 +3,7 @@ import type { Metadata } from 'next';
 import { Inter_Tight, JetBrains_Mono, Playfair_Display } from 'next/font/google';
 import { WalletProvider } from '../context/WalletContext';
 import { AuthProvider } from '../context/AuthContext';
+import { SolanaWalletProvider } from '../components/SolanaWalletProvider';
 import { AuthGate } from '../components/AuthGate';
 import { AppChromeShell } from '../components/AppChromeShell';
 
@@ -48,11 +49,13 @@ export default function RootLayout({
     <html lang="en" className={`light ${interTight.variable} ${jetbrainsMono.variable} ${playfairDisplay.variable}`}>
       <body className="bg-[#fbf8f3] min-h-screen text-[#1c1917] flex flex-col font-sans selection:bg-emerald-700/15 selection:text-stone-900 relative overflow-x-clip">
         <AuthProvider>
-          <WalletProvider>
-            <AuthGate>
-              <AppChromeShell>{children}</AppChromeShell>
-            </AuthGate>
-          </WalletProvider>
+          <SolanaWalletProvider>
+            <WalletProvider>
+              <AuthGate>
+                <AppChromeShell>{children}</AppChromeShell>
+              </AuthGate>
+            </WalletProvider>
+          </SolanaWalletProvider>
         </AuthProvider>
       </body>
     </html>

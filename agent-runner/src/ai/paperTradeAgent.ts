@@ -5,8 +5,10 @@ import {
 } from './amdTokenLabClient.js';
 import { extractJsonFromCompletion } from './strategyDraft.js';
 
+export type PaperTradeAction = 'BUY' | 'SELL' | 'CANCEL' | 'CANCEL_ALL';
+
 export interface PaperTradeIntent {
-  action: 'BUY' | 'SELL';
+  action: PaperTradeAction;
   symbol: string; // e.g. 'SOL/USDC'
   orderMode: 'MARKET' | 'LIMIT';
   quantity: number;
@@ -14,6 +16,17 @@ export interface PaperTradeIntent {
   triggerType: 'PRICE_BELOW' | 'PRICE_ABOVE';
   reasoning: string;
   modelUsed: string;
+}
+
+export interface PaperTradeConstraints {
+  action?: PaperTradeAction;
+  symbol?: string;
+  orderMode?: 'MARKET' | 'LIMIT';
+  quantity?: number;
+  targetPrice?: number;
+  triggerType?: 'PRICE_BELOW' | 'PRICE_ABOVE';
+  maxBudgetUsd?: number;
+  applyOverrides?: boolean;
 }
 
 const SUPPORTED_PAIRS: Record<string, string> = {
@@ -102,8 +115,40 @@ function deterministicFallbackParse(
     marketPrices[unit] ||
     100;
 
-  const isSell = /\b(sell|short|exit|close|dump|bech|becho|take profit)\b/i.test(lower);
+  const isCancel = /\b(cancel|abort|halt|stop|revoke|hatao|rok|roko|band)\b/i.test(lower);
+  const isClose = /\b(close|exit|flatten|liquidate)\b/i.test(lower);
+  const mentionsAll = /\b(all|everything|sab|sabhi|portfolio)\b/i.test(lower);
+  const isSell = /\b(sell|short|dump|bech|becho|take profit)\b/i.test(lower);
   const isBuy = /\b(buy|long|accumulate|purchase|kharid|kharido|le|lo)\b/i.test(lower);
+
+  let explicitTokenMatched = false;
+  for (const [tokenKey, mappedPair] of Object.entries(SUPPORTED_PAIRS)) {
+    const rx = new RegExp(`\\b${escapeRegExp(tokenKey.toLowerCase())}\\b`, 'i');
+    if (rx.test(lower)) {
+      pair = mappedPair;
+      explicitTokenMatched = true;
+      break;
+    }
+  }
+
+  if (isCancel || (isClose && !isBuy)) {
+    const cancelAll = mentionsAll || (!explicitTokenMatched && !/\border\b|\bposition\b/i.test(lower) ? mentionsAll : false);
+    const action: PaperTradeAction = cancelAll ? 'CANCEL_ALL' : 'CANCEL';
+    return {
+      action,
+      symbol: pair,
+      orderMode: 'MARKET',
+      quantity: 0,
+      targetPrice: livePrice,
+      triggerType: 'PRICE_BELOW',
+      reasoning:
+        action === 'CANCEL_ALL'
+          ? 'Cancelling all active AI & manual paper trades, open orders, and armed rules.'
+          : `Cancelling ${pair} paper position, resting orders, and armed rules.`,
+      modelUsed: 'Atlas-Rule-Fallback'
+    };
+  }
+
   const action: 'BUY' | 'SELL' = isSell && !isBuy ? 'SELL' : 'BUY';
 
   // Detect explicit USD spend first so "$2500 of ETH" isn't confused with target price $2500
@@ -151,7 +196,7 @@ function deterministicFallbackParse(
   }
   if (qty === null) {
     const actionQty = prompt.match(
-      /\b(?:buy|sell|long|short)\s+(\d+(?:\.\d+)?)\b(?!\s*(?:dollars?|usd|usdc|usdt|\$))/i
+      /\b(?:buy|sell|long|short)\s+(?:the\s+|some\s+|about\s+|around\s+)?(\d+(?:\.\d+)?)\b(?!\s*(?:dollars?|usd|usdc|usdt|\$))/i
     );
     if (actionQty?.[1]) {
       const q = parseFloat(actionQty[1]);
@@ -201,12 +246,44 @@ export async function interpretPaperTradeWithAi(
     cashBalanceUsd: number;
     openPositionsSummary: string;
     openPositions?: Record<string, PaperOpenPositionSummary>;
+    constraints?: PaperTradeConstraints;
   },
   client: AmdTokenLabClient = createAmdTokenLabClient()
 ): Promise<PaperTradeIntent> {
   const cleanPrompt = params.prompt.trim();
-  if (!cleanPrompt) {
+  const c = params.constraints;
+  if (!cleanPrompt && !c?.applyOverrides) {
     throw new AmdTokenLabError('INVALID_INPUT', 400, 'Instruction prompt cannot be empty.');
+  }
+
+  const effectiveActiveSymbol = (c?.symbol || params.activeSymbol || 'ETH/USDC').toUpperCase().replace('_', '/');
+
+  // If the user explicitly filled and operated the panel controls (or requested CANCEL via controls)
+  if (c?.applyOverrides && c.action === 'CANCEL') {
+    const unit = effectiveActiveSymbol.split('/')[0] || 'ETH';
+    const liveP = params.marketPrices[effectiveActiveSymbol] || params.marketPrices[`${unit}_USDC`] || 100;
+    return {
+      action: 'CANCEL',
+      symbol: effectiveActiveSymbol,
+      orderMode: 'MARKET',
+      quantity: 0,
+      targetPrice: liveP,
+      triggerType: 'PRICE_BELOW',
+      reasoning: `Cancelled ${effectiveActiveSymbol} trades, position, and armed strategy per agent options.`,
+      modelUsed: client.isConfigured() ? client.model : 'Atlas-Rule-Fallback'
+    };
+  }
+  if (c?.applyOverrides && c.action === 'CANCEL_ALL') {
+    return {
+      action: 'CANCEL_ALL',
+      symbol: effectiveActiveSymbol,
+      orderMode: 'MARKET',
+      quantity: 0,
+      targetPrice: 0,
+      triggerType: 'PRICE_BELOW',
+      reasoning: 'Cancelled all active paper trades and armed strategies per agent options.',
+      modelUsed: client.isConfigured() ? client.model : 'Atlas-Rule-Fallback'
+    };
   }
 
   const priceLines = Object.entries(params.marketPrices)
@@ -214,29 +291,35 @@ export async function interpretPaperTradeWithAi(
     .map(([sym, p]) => `${sym}: $${p}`)
     .join(', ');
 
+  const budgetNote =
+    c?.maxBudgetUsd && c.maxBudgetUsd > 0
+      ? `User Configured Max Budget Cap: $${c.maxBudgetUsd.toFixed(2)} USD.`
+      : '';
+
   const systemPrompt = `You are the Atlas AI Paper Trading Agent running on ${client.model}.
 Your job is to convert the user's natural language trade command (English or Hinglish) into a single structured paper order JSON object using real-time prices.
 
 Current Live Market Prices: ${priceLines}
-Default Active Pair: ${params.activeSymbol}
+Default Active Pair: ${effectiveActiveSymbol}
 User Paper Cash Available: $${params.cashBalanceUsd.toFixed(2)} USD
+${budgetNote}
 Open Paper Positions: ${params.openPositionsSummary || 'None'}
 
 Supported pairs: ETH/USDC, BTC/USDC, SOL/USDC, SUI/USDC, AVAX/USDC, HBAR/USDC, ARB/USDC, OP/USDC, STRK/USDC, POL/USDC, RENDER/USDC, LINK/USDC, UNI/USDC, JUP/USDC.
 
 Rules:
-1. Extract "action": "BUY" or "SELL".
+1. Extract "action": "BUY", "SELL", "CANCEL" (to cancel/close a specific pair's trade/position/rule), or "CANCEL_ALL" (to cancel all active trades/positions/rules).
 2. Extract "symbol": one of the supported pairs above (e.g. "SOL/USDC").
-3. Extract "quantity": positive number of base tokens. If the user specifies a USD spend (e.g. "$1000 of SOL"), divide by targetPrice/livePrice. If quantity is omitted (e.g. "buy sol at 71"), pick a sensible position size within the $100,000 paper balance (e.g. 10 SOL, 1 ETH, 0.05 BTC).
+3. Extract "quantity": positive number of base tokens (0 for CANCEL/CANCEL_ALL). ALWAYS honor explicit token quantities stated by the user (e.g. "buy the 1000 SOL" -> quantity: 1000). If the user specifies a USD spend (e.g. "$2500 of ETH"), divide by targetPrice/livePrice. If quantity is omitted (e.g. "buy sol at 71"), pick a sensible position size within paper balance.
 4. Determine "orderMode":
-   - Use "MARKET" if the user asks to buy/sell now/at market, OR if no target price is given, OR if the user's target price is already met by current live market price (e.g. "buy sol at 71" when SOL live price is <= 71, or "sell sol at 70" when live price is >= 70).
-   - Use "LIMIT" ONLY if the user specifies a target price that has NOT been reached yet (e.g. "buy sol when it drops to 65" when SOL is 70).
-5. Set "targetPrice": for MARKET orders, use the exact live market price of that symbol; for LIMIT orders, use the user's target price.
-6. Set "triggerType": "PRICE_BELOW" (for buying dips / drops <= target) or "PRICE_ABOVE" (for breakouts / taking profit >= target).
-7. Set "reasoning": 1 crisp sentence explaining the trade and paper USD impact.
+   - Use "MARKET" if action is CANCEL/CANCEL_ALL, or user asks to buy/sell now/at market, OR no future target price is given, OR the target price is already met by live market price.
+   - Use "LIMIT" ONLY if the user sets a future conditional trigger price that has NOT been reached yet (e.g. "buy sol when it drops to 65" when SOL is 70).
+5. Set "targetPrice": for MARKET orders, use exact live market price of that symbol; for LIMIT orders, use user's target price.
+6. Set "triggerType": "PRICE_BELOW" (buying dips / <= target) or "PRICE_ABOVE" (breakouts / take profit / >= target).
+7. Set "reasoning": 1 crisp sentence explaining the action and paper USD impact.
 8. Return ONLY raw JSON (no markdown fences):
 {
-  "action": "BUY" | "SELL",
+  "action": "BUY" | "SELL" | "CANCEL" | "CANCEL_ALL",
   "symbol": "SOL/USDC",
   "orderMode": "MARKET" | "LIMIT",
   "quantity": number,
@@ -245,32 +328,89 @@ Rules:
   "reasoning": "..."
 }`;
 
+  const applyOverridesIfSet = (intent: PaperTradeIntent): PaperTradeIntent => {
+    if (!c?.applyOverrides) return intent;
+    const sym = (c.symbol || intent.symbol).toUpperCase().replace('_', '/');
+    const unit = sym.split('/')[0] || 'ETH';
+    const liveP =
+      params.marketPrices[sym] || params.marketPrices[`${unit}_USDC`] || params.marketPrices[unit] || intent.targetPrice;
+    const mode = c.orderMode || intent.orderMode;
+    const qty = c.quantity && c.quantity > 0 ? c.quantity : intent.quantity;
+    const action = c.action || intent.action;
+    const tType = c.triggerType || intent.triggerType;
+    const tPrice = mode === 'MARKET' ? liveP : c.targetPrice && c.targetPrice > 0 ? c.targetPrice : intent.targetPrice;
+    return {
+      ...intent,
+      action,
+      symbol: sym,
+      orderMode: mode,
+      quantity: qty,
+      triggerType: tType,
+      targetPrice: tPrice,
+      reasoning:
+        cleanPrompt
+          ? `${intent.reasoning} (Applied options: ${action} ${qty} ${unit})`
+          : `Executing ${action} ${qty} ${unit} (${mode}) via AI Strategy controls.`
+    };
+  };
+
   if (!client.isConfigured()) {
-    return deterministicFallbackParse(
-      cleanPrompt,
-      params.activeSymbol,
+    const fb = deterministicFallbackParse(
+      cleanPrompt || `${c?.action || 'BUY'} ${c?.quantity || 1} ${effectiveActiveSymbol.split('/')[0]}`,
+      effectiveActiveSymbol,
       params.marketPrices,
       params.openPositions
     );
+    return applyOverridesIfSet(fb);
   }
 
   try {
+    const promptForModel =
+      cleanPrompt ||
+      `${c?.action || 'BUY'} ${c?.quantity || 1} ${effectiveActiveSymbol} ${
+        c?.orderMode === 'LIMIT' ? `at $${c?.targetPrice}` : 'at market'
+      }`;
     const raw = await client.createChatCompletion([
       { role: 'system', content: systemPrompt },
-      { role: 'user', content: cleanPrompt }
+      { role: 'user', content: promptForModel }
     ]);
     const parsed = extractJsonFromCompletion(raw) as Record<string, unknown>;
 
-    const rawSym = String(parsed.symbol || params.activeSymbol).toUpperCase().replace('_', '/');
+    const rawSym = String(parsed.symbol || effectiveActiveSymbol).toUpperCase().replace('_', '/');
     const unit = rawSym.split('/')[0];
-    const resolvedPair = SUPPORTED_PAIRS[unit] || (rawSym.includes('/') ? rawSym : params.activeSymbol);
+    const resolvedPair = SUPPORTED_PAIRS[unit] || (rawSym.includes('/') ? rawSym : effectiveActiveSymbol);
     const livePrice =
       params.marketPrices[resolvedPair] ||
       params.marketPrices[`${unit}_USDC`] ||
       params.marketPrices[unit] ||
       100;
 
-    const action: 'BUY' | 'SELL' = parsed.action === 'SELL' ? 'SELL' : 'BUY';
+    const rawAction = String(parsed.action || 'BUY').toUpperCase();
+    const action: PaperTradeAction =
+      rawAction === 'CANCEL_ALL'
+        ? 'CANCEL_ALL'
+        : rawAction === 'CANCEL'
+        ? 'CANCEL'
+        : rawAction === 'SELL'
+        ? 'SELL'
+        : 'BUY';
+
+    if (action === 'CANCEL' || action === 'CANCEL_ALL') {
+      return applyOverridesIfSet({
+        action,
+        symbol: resolvedPair,
+        orderMode: 'MARKET',
+        quantity: 0,
+        targetPrice: livePrice,
+        triggerType: 'PRICE_BELOW',
+        reasoning:
+          typeof parsed.reasoning === 'string' && parsed.reasoning.trim()
+            ? parsed.reasoning.trim()
+            : `${client.model} cancelling ${action === 'CANCEL_ALL' ? 'all trades' : resolvedPair}.`,
+        modelUsed: client.model
+      });
+    }
+
     const quantity = Number(parsed.quantity);
     const targetPrice = Number(parsed.targetPrice);
     const orderMode: 'MARKET' | 'LIMIT' = parsed.orderMode === 'LIMIT' ? 'LIMIT' : 'MARKET';
@@ -278,15 +418,17 @@ Rules:
       parsed.triggerType === 'PRICE_ABOVE' ? 'PRICE_ABOVE' : 'PRICE_BELOW';
 
     if (!Number.isFinite(quantity) || quantity <= 0 || !Number.isFinite(targetPrice) || targetPrice <= 0) {
-      return deterministicFallbackParse(
-        cleanPrompt,
-        params.activeSymbol,
-        params.marketPrices,
-        params.openPositions
+      return applyOverridesIfSet(
+        deterministicFallbackParse(
+          promptForModel,
+          effectiveActiveSymbol,
+          params.marketPrices,
+          params.openPositions
+        )
       );
     }
 
-    return {
+    return applyOverridesIfSet({
       action,
       symbol: resolvedPair,
       orderMode,
@@ -298,14 +440,16 @@ Rules:
           ? parsed.reasoning.trim()
           : `${client.model} parsed ${action} ${quantity} ${unit}.`,
       modelUsed: client.model
-    };
+    });
   } catch (err) {
     console.warn('[ai-paper-agent] Falling back to deterministic parser:', (err as Error).message);
-    return deterministicFallbackParse(
-      cleanPrompt,
-      params.activeSymbol,
-      params.marketPrices,
-      params.openPositions
+    return applyOverridesIfSet(
+      deterministicFallbackParse(
+        cleanPrompt || `${c?.action || 'BUY'} ${c?.quantity || 1} ${effectiveActiveSymbol.split('/')[0]}`,
+        effectiveActiveSymbol,
+        params.marketPrices,
+        params.openPositions
+      )
     );
   }
 }

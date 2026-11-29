@@ -202,13 +202,22 @@ export default function McpPage() {
           </p>
         </div>
 
-        <Link
-          href="/terminal"
-          className="inline-flex items-center gap-2 text-xs font-mono font-semibold text-stone-800 bg-[#f3ede3] hover:bg-[#e7dfd1] px-4 py-2.5 rounded-xl border border-stone-200 self-start sm:self-auto shrink-0 transition"
-        >
-          <span>Open Terminal</span>
-          <ArrowRight aria-hidden="true" className="w-3.5 h-3.5" />
-        </Link>
+        <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto shrink-0">
+          <Link
+            href="/how-it-works#mcp-integration"
+            className="inline-flex items-center gap-1.5 text-xs font-mono font-semibold text-stone-700 bg-white hover:bg-[#faf6ef] px-3.5 py-2.5 rounded-xl border border-stone-200 transition"
+          >
+            <BookOpen aria-hidden="true" className="w-3.5 h-3.5" />
+            <span>MCP Docs</span>
+          </Link>
+          <Link
+            href="/terminal"
+            className="inline-flex items-center gap-2 text-xs font-mono font-semibold text-stone-800 bg-[#f3ede3] hover:bg-[#e7dfd1] px-4 py-2.5 rounded-xl border border-stone-200 transition"
+          >
+            <span>Open Terminal</span>
+            <ArrowRight aria-hidden="true" className="w-3.5 h-3.5" />
+          </Link>
+        </div>
       </div>
 
       {/* Execution Isolation & Safety Boundary */}

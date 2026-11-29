@@ -1,5 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { findCryptoAsset, isBackpackSupportedSymbol } from '@/lib/cryptoAssets';
+import {
+  findCryptoAsset,
+  getBackpackFeedSymbol,
+  isBackpackSupportedSymbol
+} from '@/lib/cryptoAssets';
 import { requireServerFirebaseAuth } from '@/lib/verifyServerAuth';
 
 export async function GET(req: NextRequest) {
@@ -9,11 +13,12 @@ export async function GET(req: NextRequest) {
   const symbol = searchParams.get('symbol') || 'ETH_USDC';
   const cleanSymbol = symbol.replace('BINANCE:', '').replace('USDT', '_USDC').toUpperCase();
   const asset = findCryptoAsset(cleanSymbol);
+  const feedSymbol = getBackpackFeedSymbol(asset);
 
-  // 1. Fetch authentic ticker directly from Backpack Exchange API
-  if (isBackpackSupportedSymbol(asset.bpSymbol)) {
+  // 1. Fetch authentic ticker directly from Backpack Exchange API (Spot or Perp feed)
+  if (isBackpackSupportedSymbol(feedSymbol)) {
     try {
-      const res = await fetch(`https://api.backpack.exchange/api/v1/ticker?symbol=${asset.bpSymbol}`, {
+      const res = await fetch(`https://api.backpack.exchange/api/v1/ticker?symbol=${feedSymbol}`, {
         headers: { 'User-Agent': 'Atlas-Client/1.0' },
         cache: 'no-store'
       });
@@ -28,11 +33,12 @@ export async function GET(req: NextRequest) {
 
           return NextResponse.json({
             symbol: asset.bpSymbol,
+            feedSymbol,
             firstPrice: open.toString(),
             lastPrice: last.toString(),
             high: (data.high || last * 1.01).toString(),
             low: (data.low || last * 0.99).toString(),
-            priceChange: change.toFixed(4),
+            priceChange: change.toFixed(6),
             priceChangePercent: changePct.toFixed(2),
             volume: data.volume?.toString() || '0',
             quoteVolume: data.quoteVolume?.toString() || '0',
@@ -44,7 +50,7 @@ export async function GET(req: NextRequest) {
     } catch {}
   }
 
-  // 2. Fetch authentic ticker from Binance API for L1 & L2 tokens
+  // 2. Fallback to Binance Spot ticker only if Backpack feed unavailable
   try {
     const binanceSymbol = `${asset.id}USDT`;
     const bRes = await fetch(`https://api.binance.com/api/v3/ticker/24hr?symbol=${binanceSymbol}`, {
@@ -57,6 +63,7 @@ export async function GET(req: NextRequest) {
       if (bData && bData.lastPrice) {
         return NextResponse.json({
           symbol: asset.bpSymbol,
+          feedSymbol,
           firstPrice: bData.openPrice,
           lastPrice: bData.lastPrice,
           high: bData.highPrice,
@@ -65,23 +72,25 @@ export async function GET(req: NextRequest) {
           priceChangePercent: bData.priceChangePercent,
           volume: bData.volume,
           quoteVolume: bData.quoteVolume,
-          trades: bData.count?.toString() || '0'
+          trades: bData.count?.toString() || '0',
+          source: 'binance'
         });
       }
     }
   } catch {}
 
-  // Return base market fallback if network unreachable
   return NextResponse.json({
     symbol: asset.bpSymbol,
+    feedSymbol,
     firstPrice: asset.defaultPrice.toString(),
     lastPrice: asset.defaultPrice.toString(),
-    high: (asset.defaultPrice * 1.01).toFixed(2),
-    low: (asset.defaultPrice * 0.99).toFixed(2),
+    high: (asset.defaultPrice * 1.01).toString(),
+    low: (asset.defaultPrice * 0.99).toString(),
     priceChange: '0.00',
     priceChangePercent: '0.00',
     volume: '0',
     quoteVolume: '0',
-    trades: '0'
+    trades: '0',
+    source: 'backpack'
   });
 }

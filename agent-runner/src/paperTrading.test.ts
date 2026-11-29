@@ -177,6 +177,60 @@ test('interpretPaperTradeWithAi falls back deterministically when client is not 
   assert.equal(sellAllIntent.symbol, 'SOL/USDC');
   assert.equal(sellAllIntent.orderMode, 'MARKET');
   assert.equal(sellAllIntent.quantity, 12.5);
+
+  // "buy the 1000 SOL" honors exact quantity 1000
+  const bulkSolIntent = await interpretPaperTradeWithAi(
+    {
+      prompt: 'buy the 1000 SOL',
+      activeSymbol: 'ETH/USDC',
+      marketPrices: { 'SOL/USDC': 70 },
+      cashBalanceUsd: 100_000,
+      openPositionsSummary: 'None'
+    },
+    disabledClient
+  );
+  assert.equal(bulkSolIntent.action, 'BUY');
+  assert.equal(bulkSolIntent.symbol, 'SOL/USDC');
+  assert.equal(bulkSolIntent.orderMode, 'MARKET');
+  assert.equal(bulkSolIntent.quantity, 1000);
+
+  // "cancel SOL trade" resolves CANCEL on SOL/USDC
+  const cancelSolIntent = await interpretPaperTradeWithAi(
+    {
+      prompt: 'cancel SOL trade',
+      activeSymbol: 'ETH/USDC',
+      marketPrices: { 'SOL/USDC': 70 },
+      cashBalanceUsd: 30_000,
+      openPositionsSummary: 'SOL/USDC: LONG 1000 @ $70'
+    },
+    disabledClient
+  );
+  assert.equal(cancelSolIntent.action, 'CANCEL');
+  assert.equal(cancelSolIntent.symbol, 'SOL/USDC');
+
+  // Panel options override prompt seamlessly when applyOverrides is true
+  const overriddenIntent = await interpretPaperTradeWithAi(
+    {
+      prompt: '',
+      activeSymbol: 'ETH/USDC',
+      marketPrices: { 'SOL/USDC': 70 },
+      cashBalanceUsd: 100_000,
+      openPositionsSummary: 'None',
+      constraints: {
+        action: 'BUY',
+        symbol: 'SOL/USDC',
+        orderMode: 'MARKET',
+        quantity: 250,
+        maxBudgetUsd: 25_000,
+        applyOverrides: true
+      }
+    },
+    disabledClient
+  );
+  assert.equal(overriddenIntent.action, 'BUY');
+  assert.equal(overriddenIntent.symbol, 'SOL/USDC');
+  assert.equal(overriddenIntent.quantity, 250);
+  assert.equal(overriddenIntent.orderMode, 'MARKET');
 });
 
 test('interpretPaperTradeWithAi parses mocked Gemma-4-31B-IT JSON response cleanly', async () => {

@@ -72,11 +72,29 @@ const DEFAULT_PAPER_STATE: PaperPortfolioState = {
   updatedAt: Date.now()
 };
 
+export type AiPaperAction = 'BUY' | 'SELL' | 'CANCEL' | 'CANCEL_ALL';
+
+export interface AiAgentOptions {
+  action?: AiPaperAction;
+  symbol?: string;
+  orderMode?: 'MARKET' | 'LIMIT';
+  quantity?: number;
+  targetPrice?: number;
+  triggerType?: 'PRICE_BELOW' | 'PRICE_ABOVE';
+  maxBudgetUsd?: number;
+  applyOverrides?: boolean;
+}
+
 export interface AiPaperTradeResult {
-  status: 'executed' | 'rule_armed' | 'parsed' | 'error';
+  status: 'executed' | 'rule_armed' | 'parsed' | 'cancelled' | 'error';
   error?: string;
+  targetSymbol?: string;
+  deactivatedCount?: number;
+  cancelledOrdersCount?: number;
+  closedPositionsCount?: number;
+  rejectedPendingCount?: number;
   intent?: {
-    action: 'BUY' | 'SELL';
+    action: AiPaperAction;
     symbol: string;
     orderMode: 'MARKET' | 'LIMIT';
     quantity: number;
@@ -255,6 +273,7 @@ export function usePaperPortfolio() {
       marketPrices: Record<string, number>;
       forceExecute?: boolean;
       previewOnly?: boolean;
+      options?: AiAgentOptions;
     }): Promise<AiPaperTradeResult> => {
       setIsBusy(true);
       try {
@@ -267,7 +286,8 @@ export function usePaperPortfolio() {
         if (!res.ok) {
           return {
             status: 'error',
-            error: json.error || 'AI trade agent request failed'
+            error: json.error || 'AI trade agent request failed',
+            intent: json.intent
           };
         }
         if (json.portfolio) {
@@ -276,12 +296,58 @@ export function usePaperPortfolio() {
         return {
           status: json.status || (params.previewOnly ? 'parsed' : 'executed'),
           intent: json.intent,
-          trade: json.trade
+          trade: json.trade,
+          targetSymbol: json.targetSymbol,
+          deactivatedCount: json.deactivatedCount,
+          cancelledOrdersCount: json.cancelledOrdersCount,
+          closedPositionsCount: json.closedPositionsCount,
+          rejectedPendingCount: json.rejectedPendingCount
         };
       } catch (err) {
         return {
           status: 'error',
           error: (err as Error).message || 'Unable to reach AI agent'
+        };
+      } finally {
+        setIsBusy(false);
+      }
+    },
+    []
+  );
+
+  const cancelPaperTrades = useCallback(
+    async (params: {
+      symbol: string | 'ALL';
+      marketPrices?: Record<string, number>;
+      reason?: string;
+    }): Promise<AiPaperTradeResult> => {
+      setIsBusy(true);
+      try {
+        const res = await authFetch(`${BACKEND_HTTP_URL}/api/paper/cancel`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(params)
+        });
+        const json = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          return {
+            status: 'error',
+            error: json.error || 'Failed to cancel trades'
+          };
+        }
+        if (json.portfolio) setPortfolio(json.portfolio);
+        return {
+          status: 'cancelled',
+          targetSymbol: json.targetSymbol,
+          deactivatedCount: Number(json.deactivatedCount ?? 0),
+          cancelledOrdersCount: Number(json.cancelledOrdersCount ?? 0),
+          closedPositionsCount: Number(json.closedPositionsCount ?? 0),
+          rejectedPendingCount: Number(json.rejectedPendingCount ?? 0)
+        };
+      } catch (err) {
+        return {
+          status: 'error',
+          error: (err as Error).message || 'Network error while cancelling trades'
         };
       } finally {
         setIsBusy(false);
@@ -340,6 +406,7 @@ export function usePaperPortfolio() {
     refreshPortfolio,
     executePaperTrade,
     runAiPaperAgent,
+    cancelPaperTrades,
     closePaperPosition,
     resetPaperAccount
   };

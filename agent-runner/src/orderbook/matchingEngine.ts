@@ -391,6 +391,21 @@ export class MatchingEngine extends EventEmitter {
     return this.cancelOrder(orderId) ? 'CANCELLED' : 'NOT_FOUND';
   }
 
+  public cancelAllOrdersForUser(userId: string): Order[] {
+    const openOrders = this.getOpenOrders(userId);
+    const cancelled: Order[] = [];
+    for (const openOrder of openOrders) {
+      if (this.cancelOrder(openOrder.id)) {
+        const updated = this.orders.get(openOrder.id);
+        if (updated) {
+          updated.finalizedReason = 'KILL_SWITCH';
+          cancelled.push({ ...updated });
+        }
+      }
+    }
+    return cancelled;
+  }
+
   public getOpenOrders(userId?: string): Order[] {
     const list: Order[] = [];
     for (const order of this.orders.values()) {

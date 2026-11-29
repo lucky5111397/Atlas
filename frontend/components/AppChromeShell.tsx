@@ -10,6 +10,9 @@ export const AppChromeShell: React.FC<{ children: React.ReactNode }> = ({ childr
   const isHomePage = pathname === '/';
   const isLoginPage = pathname === '/login';
   const isTerminalRoute = pathname === '/terminal' || pathname === '/dashboard';
+  const isMarketDetailRoute = Boolean(
+    pathname && pathname.startsWith('/markets/') && pathname !== '/markets'
+  );
 
   return (
     <>
@@ -17,6 +20,10 @@ export const AppChromeShell: React.FC<{ children: React.ReactNode }> = ({ childr
 
       {isTerminalRoute ? (
         <main className="flex-1 w-full min-h-0 flex flex-col relative">{children}</main>
+      ) : isMarketDetailRoute ? (
+        <main className="h-dvh w-full overflow-hidden flex flex-col max-w-[1600px] mx-auto px-3 sm:px-5 pt-[76px] pb-3 relative z-10">
+          {children}
+        </main>
       ) : isHomePage || isLoginPage ? (
         <main className="flex-1 w-full relative">{children}</main>
       ) : (
@@ -25,7 +32,7 @@ export const AppChromeShell: React.FC<{ children: React.ReactNode }> = ({ childr
         </main>
       )}
 
-      {!isHomePage && !isTerminalRoute && <ConditionalFooter />}
+      {!isHomePage && !isTerminalRoute && !isMarketDetailRoute && <ConditionalFooter />}
     </>
   );
 };

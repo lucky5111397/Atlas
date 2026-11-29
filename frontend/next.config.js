@@ -2,6 +2,11 @@
 const nextConfig = {
   reactStrictMode: true,
   transpilePackages: ['lightweight-charts'],
+  webpack: (config) => {
+    config.externals = config.externals || [];
+    config.externals.push('pino-pretty', 'lokijs', 'encoding');
+    return config;
+  },
   async headers() {
     const noStoreHeaders = [
       {
@@ -14,7 +19,6 @@ const nextConfig = {
       { source: '/terminal', headers: noStoreHeaders },
       { source: '/dashboard', headers: noStoreHeaders },
       { source: '/mcp', headers: noStoreHeaders },
-      { source: '/builder', headers: noStoreHeaders },
       { source: '/markets', headers: noStoreHeaders },
       { source: '/vault', headers: noStoreHeaders },
       { source: '/api/:path*', headers: noStoreHeaders }

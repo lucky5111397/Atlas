@@ -8,9 +8,9 @@ import { useAuth } from '../context/AuthContext';
 import { GoogleAuthButton, GoogleAuthNotice } from './GoogleAuthButton';
 
 function getSafeRedirectTarget(rawNext: string | null): string {
-  if (!rawNext) return '/';
+  if (!rawNext) return '/terminal';
   if (!rawNext.startsWith('/') || rawNext.startsWith('//') || rawNext.startsWith('/login')) {
-    return '/';
+    return '/terminal';
   }
   return rawNext;
 }

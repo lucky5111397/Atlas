@@ -1371,3 +1371,239 @@ test('Expired paper preview invalidation, quoteWarnings fallback, and RuleEngine
   assert.equal(paperEval.txHash, undefined);
   assert.deepEqual(submittedVaults, ['0x1111111111111111111111111111111111111111']);
 });
+
+test('Kill Switch toggle automatically cancels all active AI/manual paper positions, limit orders, strategies, pending approvals, locks trading until toggled off', async () => {
+  const ctx = await createFullTestContext();
+  try {
+    // 1. Place a MANUAL Spot paper BUY (ETH/USDC) and an AI_AGENT paper BUY (SOL/USDC)
+    const manualBuy = await fetch(`${ctx.baseUrl}/api/paper/trade`, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer fb-alice', 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        symbol: 'ETH/USDC',
+        side: 'BUY',
+        orderType: 'MARKET',
+        quantity: 2,
+        price: 2500,
+        source: 'MANUAL'
+      })
+    });
+    assert.equal(manualBuy.status, 200);
+
+    const agentBuy = await fetch(`${ctx.baseUrl}/api/paper/trade`, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer fb-alice', 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        symbol: 'SOL/USDC',
+        side: 'BUY',
+        orderType: 'MARKET',
+        quantity: 10,
+        price: 150,
+        source: 'AI_AGENT',
+        aiModel: 'Gemma-4-31B-IT'
+      })
+    });
+    assert.equal(agentBuy.status, 200);
+
+    // 2. Place a resting manual LIMIT order below market
+    const limitRes = await fetch(`${ctx.baseUrl}/api/orderbook/order`, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer fb-alice', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ side: 'BUY', type: 'LIMIT', price: 2000, quantity: 0.5 })
+    });
+    assert.equal(limitRes.status, 200);
+
+    // 3. Create an active AI rule & seed a PENDING_APPROVAL trade
+    const stratRes = await fetch(`${ctx.baseUrl}/api/strategies`, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer fb-alice', 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Kill Switch Strategy Check',
+        assetPair: 'ETH/USDC',
+        action: 'BUY',
+        trigger: { asset: 'ETH/USDC', type: 'PRICE_BELOW', targetPrice: 2300 },
+        tradeAmount: 0.25,
+        spendingCap: { maxPerTradeSpend: 0.5, maxTotalSpend: 2.0 },
+        approvalThreshold: { thresholdAmount: 0.2 },
+        active: true
+      })
+    });
+    assert.equal(stratRes.status, 201);
+
+    await ctx.eventListener.pushEventForUser('uid-alice', {
+      tradeId: 'PND-KILL-1',
+      timestamp: Date.now(),
+      status: 'PENDING_APPROVAL',
+      asset: 'ETH/USDC',
+      action: 'BUY',
+      amount: 1,
+      price: 2500,
+      reason: 'Awaiting owner approval'
+    });
+
+    // 4. Toggle Kill Switch ON -> cancels ALL trades (agent + manual), limit orders, rules, and pending approvals
+    const killOnRes = await fetch(`${ctx.baseUrl}/api/kill-switch`, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer fb-alice', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ active: true })
+    });
+    assert.equal(killOnRes.status, 200);
+    const killJson = (await killOnRes.json()) as {
+      success: boolean;
+      active: boolean;
+      deactivatedCount: number;
+      cancelledOrdersCount: number;
+      closedPositionsCount: number;
+      rejectedPendingCount: number;
+      portfolio: { positions: Record<string, unknown>; cashBalanceUsd: number };
+    };
+
+    assert.equal(killJson.success, true);
+    assert.equal(killJson.active, true);
+    assert.equal(killJson.deactivatedCount, 1);
+    assert.equal(killJson.cancelledOrdersCount, 1);
+    assert.equal(killJson.closedPositionsCount, 2);
+    assert.equal(killJson.rejectedPendingCount, 1);
+    assert.deepEqual(killJson.portfolio.positions, {});
+    assert.equal(killJson.portfolio.cashBalanceUsd, 100_000);
+    assert.equal(ctx.matchingEngine.getOpenOrders('uid-alice').length, 0);
+    assert.equal(
+      ctx.ruleEngine.getUserConfigs('uid-alice').every((c) => c.active === false),
+      true
+    );
+
+    // 5. While Kill Switch is ON, new manual & AI orders are halted with 423
+    const blockedPaper = await fetch(`${ctx.baseUrl}/api/paper/trade`, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer fb-alice', 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        symbol: 'ETH/USDC',
+        side: 'BUY',
+        orderType: 'MARKET',
+        quantity: 0.1,
+        price: 2500,
+        source: 'MANUAL'
+      })
+    });
+    assert.equal(blockedPaper.status, 423);
+
+    const blockedAi = await fetch(`${ctx.baseUrl}/api/ai/paper-trade`, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer fb-alice', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ prompt: 'buy 1 sol', activeSymbol: 'SOL/USDC' })
+    });
+    assert.equal(blockedAi.status, 423);
+
+    // 6. Toggle Kill Switch OFF -> resumes trading
+    const resumeRes = await fetch(`${ctx.baseUrl}/api/kill-switch`, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer fb-alice', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ active: false })
+    });
+    assert.equal(resumeRes.status, 200);
+    assert.equal(((await resumeRes.json()) as { active: boolean }).active, false);
+
+    const resumedBuy = await fetch(`${ctx.baseUrl}/api/paper/trade`, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer fb-alice', 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        symbol: 'ETH/USDC',
+        side: 'BUY',
+        orderType: 'MARKET',
+        quantity: 0.2,
+        price: 2500,
+        source: 'MANUAL'
+      })
+    });
+    assert.equal(resumedBuy.status, 200);
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('AI agent honors options (Max Budget cap, CANCEL pair, CSV export) and blocks over-budget trades', async () => {
+  const ctx = await createFullTestContext();
+  try {
+    // 1. Over-budget AI order is rejected/cancelled by Max Budget option
+    const overBudget = await fetch(`${ctx.baseUrl}/api/ai/paper-trade`, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer fb-alice', 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        prompt: 'buy the 1000 SOL',
+        activeSymbol: 'SOL/USDC',
+        marketPrices: { 'SOL/USDC': 70 },
+        options: {
+          maxBudgetUsd: 5000
+        }
+      })
+    });
+    assert.equal(overBudget.status, 400);
+    const overJson = (await overBudget.json()) as { code: string };
+    assert.equal(overJson.code, 'MAX_BUDGET_EXCEEDED');
+
+    // 2. Within Max Budget ($80,000), execute AI buy 500 SOL + manual ETH spot trade
+    const okBuy = await fetch(`${ctx.baseUrl}/api/ai/paper-trade`, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer fb-alice', 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        prompt: '',
+        activeSymbol: 'SOL/USDC',
+        marketPrices: { 'SOL/USDC': 70 },
+        forceExecute: true,
+        options: {
+          action: 'BUY',
+          symbol: 'SOL/USDC',
+          orderMode: 'MARKET',
+          quantity: 500,
+          maxBudgetUsd: 80000,
+          applyOverrides: true
+        }
+      })
+    });
+    assert.equal(okBuy.status, 200);
+    const okJson = (await okBuy.json()) as {
+      status: string;
+      portfolio: { positions: Record<string, { quantity: number }> };
+    };
+    assert.equal(okJson.status, 'executed');
+    assert.equal(okJson.portfolio.positions['SOL/USDC']?.quantity, 500);
+
+    // 3. Cancel ONLY SOL/USDC via agent CANCEL option
+    const cancelSol = await fetch(`${ctx.baseUrl}/api/ai/paper-trade`, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer fb-alice', 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        prompt: '',
+        activeSymbol: 'SOL/USDC',
+        marketPrices: { 'SOL/USDC': 70 },
+        options: {
+          action: 'CANCEL',
+          symbol: 'SOL/USDC',
+          applyOverrides: true
+        }
+      })
+    });
+    assert.equal(cancelSol.status, 200);
+    const cancelJson = (await cancelSol.json()) as {
+      status: string;
+      closedPositionsCount: number;
+      portfolio: { positions: Record<string, unknown>; trades: unknown[] };
+    };
+    assert.equal(cancelJson.status, 'cancelled');
+    assert.equal(cancelJson.closedPositionsCount, 1);
+    assert.equal(cancelJson.portfolio.positions['SOL/USDC'], undefined);
+    assert.equal(cancelJson.portfolio.trades.length, 2);
+
+    // 4. Export CSV contains header and all previous executed trades
+    const csvRes = await fetch(`${ctx.baseUrl}/api/paper/trades.csv`, {
+      headers: { Authorization: 'Bearer fb-alice' }
+    });
+    assert.equal(csvRes.status, 200);
+    const csvText = await csvRes.text();
+    assert.ok(csvText.includes('Trade ID,Timestamp (ISO),Symbol,Asset,Side'));
+    assert.ok(csvText.includes('SOL/USDC,SOL,BUY'));
+    assert.ok(csvText.includes('SOL/USDC,SOL,SELL'));
+  } finally {
+    await ctx.close();
+  }
+});

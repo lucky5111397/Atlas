@@ -1,10 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { CRYPTO_ASSETS } from '@/lib/cryptoAssets';
+import { CRYPTO_ASSETS, getBackpackFeedSymbol } from '@/lib/cryptoAssets';
 import { requireServerFirebaseAuth } from '@/lib/verifyServerAuth';
 
 export interface NormalizedTickerRow {
   bpSymbol: string;
+  feedSymbol: string;
+  marketType: 'SPOT' | 'PERP';
   lastPrice: number;
+  priceChange: number;
   priceChangePercent: number;
   high24h: number;
   low24h: number;
@@ -20,7 +23,7 @@ export async function GET(req: NextRequest) {
 
   const bySymbol: Record<string, NormalizedTickerRow> = {};
 
-  // 1. Backpack Exchange bulk tickers (priceChangePercent is returned by Backpack as ratio, e.g. -0.0094 = -0.94%)
+  // 1. Backpack Exchange bulk tickers (covers Spot *_USDC + Perp *_USDC_PERP across all L1/L2/AI/DeFi assets)
   try {
     const bpRes = await fetch('https://api.backpack.exchange/api/v1/tickers', {
       headers: { 'User-Agent': 'Atlas-Client/1.0' },
@@ -29,21 +32,34 @@ export async function GET(req: NextRequest) {
     if (bpRes.ok) {
       const rows = await bpRes.json();
       if (Array.isArray(rows)) {
+        const assetByFeed = new Map<string, (typeof CRYPTO_ASSETS)[number]>();
+        for (const a of CRYPTO_ASSETS) {
+          assetByFeed.set(getBackpackFeedSymbol(a), a);
+          assetByFeed.set(a.bpSymbol, a);
+        }
+
         for (const r of rows) {
-          const matched = CRYPTO_ASSETS.find((a) => a.bpSymbol === r.symbol);
+          const matched = assetByFeed.get(String(r.symbol || ''));
           if (!matched) continue;
           const lastPrice = parseFloat(r.lastPrice);
           const firstPrice = parseFloat(r.firstPrice);
           if (!Number.isFinite(lastPrice) || lastPrice <= 0) continue;
 
+          const priceChange =
+            Number.isFinite(firstPrice) && firstPrice > 0
+              ? lastPrice - firstPrice
+              : parseFloat(r.priceChange) || 0;
           const pct =
             Number.isFinite(firstPrice) && firstPrice > 0
-              ? ((lastPrice - firstPrice) / firstPrice) * 100
+              ? (priceChange / firstPrice) * 100
               : (parseFloat(r.priceChangePercent) || 0) * 100;
 
           bySymbol[matched.bpSymbol] = {
             bpSymbol: matched.bpSymbol,
+            feedSymbol: String(r.symbol),
+            marketType: String(r.symbol).endsWith('_PERP') ? 'PERP' : 'SPOT',
             lastPrice,
+            priceChange,
             priceChangePercent: pct,
             high24h: parseFloat(r.high) || lastPrice,
             low24h: parseFloat(r.low) || lastPrice,
@@ -57,7 +73,7 @@ export async function GET(req: NextRequest) {
     }
   } catch {}
 
-  // 2. Supplement any assets not listed on Backpack (AVAX, HBAR, ARB, OP) via Binance 24hr tickers
+  // 2. Supplement any asset unavailable on Backpack via Binance 24hr tickers
   const missingAssets = CRYPTO_ASSETS.filter((a) => !bySymbol[a.bpSymbol]);
   if (missingAssets.length > 0) {
     try {
@@ -79,11 +95,13 @@ export async function GET(req: NextRequest) {
             const lastPrice = parseFloat(row.lastPrice);
             if (!Number.isFinite(lastPrice) || lastPrice <= 0) continue;
 
-            // Binance priceChangePercent is already in percentage units (e.g. "-0.94" = -0.94%)
             const pct = parseFloat(row.priceChangePercent) || 0;
             bySymbol[matched.bpSymbol] = {
               bpSymbol: matched.bpSymbol,
+              feedSymbol: getBackpackFeedSymbol(matched),
+              marketType: 'SPOT',
               lastPrice,
+              priceChange: parseFloat(row.priceChange) || 0,
               priceChangePercent: pct,
               high24h: parseFloat(row.highPrice) || lastPrice,
               low24h: parseFloat(row.lowPrice) || lastPrice,

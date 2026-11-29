@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useMemo, useState } from 'react';
-import { RotateCcw, Search, Star, TrendingDown, TrendingUp, X } from 'lucide-react';
+import { Download, RotateCcw, Search, Star, TrendingDown, TrendingUp, X } from 'lucide-react';
 import {
   CRYPTO_ASSETS,
   findCryptoAsset,
@@ -117,6 +117,66 @@ export const ProRightSidebar: React.FC<ProRightSidebarProps> = ({
     paperPortfolio.startingBalanceUsd > 0
       ? Math.min(100, Math.round((metrics.totalAllocatedUsd / paperPortfolio.startingBalanceUsd) * 100))
       : 0;
+
+  const handleExportCsv = () => {
+    const trades = paperPortfolio.trades || [];
+    if (trades.length === 0) {
+      onToast('No previous trades to export yet', 'warn');
+      return;
+    }
+
+    const csvCell = (val: unknown): string => {
+      const s = String(val ?? '');
+      return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+    };
+
+    const header = [
+      'Trade ID',
+      'Timestamp (ISO)',
+      'Local Time',
+      'Symbol',
+      'Asset',
+      'Side',
+      'Order Type',
+      'Quantity',
+      'Execution Price (USD)',
+      'Notional (USD)',
+      'Realized PnL (USD)',
+      'Source',
+      'AI Model',
+      'Reasoning'
+    ].join(',');
+
+    const lines = trades.map((tr) =>
+      [
+        csvCell(tr.id),
+        csvCell(new Date(tr.timestamp).toISOString()),
+        csvCell(new Date(tr.timestamp).toLocaleString()),
+        csvCell(tr.symbol),
+        csvCell(tr.unit),
+        csvCell(tr.side),
+        csvCell(tr.orderType),
+        csvCell(tr.quantity),
+        csvCell(tr.price),
+        csvCell(tr.notionalUsd),
+        csvCell(tr.realizedPnlUsd),
+        csvCell(tr.source),
+        csvCell(tr.aiModel ?? ''),
+        csvCell(tr.reasoning ?? '')
+      ].join(',')
+    );
+
+    const blob = new Blob([[header, ...lines].join('\n')], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `atlas-paper-trades-${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+    onToast(`Exported ${trades.length} trade(s) to CSV`, 'success');
+  };
 
   return (
     <aside className="w-full lg:w-[280px] xl:w-[306px] 2xl:w-[328px] lg:h-full min-h-[480px] lg:min-h-0 flex flex-col gap-1.5 shrink-0">
@@ -249,22 +309,35 @@ export const ProRightSidebar: React.FC<ProRightSidebarProps> = ({
             </span>
           </div>
 
-          <button
-            type="button"
-            disabled={isPaperBusy}
-            onClick={async () => {
-              const ok = await onResetPaperAccount();
-              onToast(
-                ok ? 'Paper portfolio reset to $100,000.00 USD' : 'Failed to reset paper portfolio',
-                ok ? 'info' : 'error'
-              );
-            }}
-            title="Reset paper account to $100,000"
-            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#F5F5F5] hover:bg-[#EAECEF] text-[#707A8A] hover:text-[#1E2329] text-[10px] font-mono transition disabled:opacity-50"
-          >
-            <RotateCcw className="w-2.5 h-2.5" />
-            <span>Reset</span>
-          </button>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              disabled={(paperPortfolio.trades || []).length === 0}
+              onClick={handleExportCsv}
+              title="Export all previous trades as CSV"
+              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#F5F5F5] hover:bg-[#EAECEF] text-[#1E2329] text-[10px] font-mono font-medium transition disabled:opacity-40"
+            >
+              <Download className="w-2.5 h-2.5" />
+              <span>CSV</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={isPaperBusy}
+              onClick={async () => {
+                const ok = await onResetPaperAccount();
+                onToast(
+                  ok ? 'Paper portfolio reset to $100,000.00 USD' : 'Failed to reset paper portfolio',
+                  ok ? 'info' : 'error'
+                );
+              }}
+              title="Reset paper account to $100,000"
+              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#F5F5F5] hover:bg-[#EAECEF] text-[#707A8A] hover:text-[#1E2329] text-[10px] font-mono transition disabled:opacity-50"
+            >
+              <RotateCcw className="w-2.5 h-2.5" />
+              <span>Reset</span>
+            </button>
+          </div>
         </div>
 
         {/* Live Account & PnL KPI Strip */}
@@ -423,73 +496,93 @@ export const ProRightSidebar: React.FC<ProRightSidebarProps> = ({
             )}
           </div>
         ) : pnlTab === 'trades' ? (
-          <div className="flex-1 min-h-0 overflow-y-auto scrollbar-none p-2 space-y-1.5 font-mono text-[10.5px]">
-            {paperPortfolio.trades.length === 0 ? (
-              <div className="py-6 text-center text-[#707A8A] text-[11px] font-sans">
-                No paper trades recorded yet.
-              </div>
-            ) : (
-              paperPortfolio.trades.map((tr) => {
-                const hasRealized = Math.abs(tr.realizedPnlUsd) > 1e-6;
-                const isPosPnl = tr.realizedPnlUsd >= 0;
-                const timeStr = new Date(tr.timestamp).toLocaleTimeString([], {
-                  hour: '2-digit',
-                  minute: '2-digit',
-                  second: '2-digit',
-                  hour12: false
-                });
-                return (
-                  <div
-                    key={tr.id}
-                    className="p-2 rounded-[6px] bg-[#FAFAFA] border border-[#EAECEF] space-y-0.5"
-                  >
-                    <div className="flex items-center justify-between gap-2 tabular-nums">
-                      <div className="flex items-center gap-1.5 min-w-0">
-                        <span
-                          className={`font-bold ${
-                            tr.side === 'BUY' ? 'text-[#0ECB81]' : 'text-[#F6465D]'
-                          }`}
-                        >
-                          {tr.side}
+          <div className="flex-1 min-h-0 flex flex-col">
+            <div className="px-2.5 py-1.5 border-b border-[#F0F1F2] bg-[#FAFAFA] flex items-center justify-between text-[10px] font-mono shrink-0">
+              <span className="text-[#707A8A]">
+                All Executed Trades (<strong className="text-[#1E2329]">{paperPortfolio.trades.length}</strong>)
+              </span>
+              <button
+                type="button"
+                disabled={paperPortfolio.trades.length === 0}
+                onClick={handleExportCsv}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white border border-[#EAECEF] hover:bg-[#F5F5F5] text-[#1E2329] font-semibold transition disabled:opacity-40"
+              >
+                <Download className="w-3 h-3 text-[#0ECB81]" />
+                <span>Export CSV</span>
+              </button>
+            </div>
+            <div className="flex-1 min-h-0 overflow-y-auto scrollbar-none p-2 space-y-1.5 font-mono text-[10.5px]">
+              {paperPortfolio.trades.length === 0 ? (
+                <div className="py-6 text-center text-[#707A8A] text-[11px] font-sans">
+                  No paper trades recorded yet.
+                </div>
+              ) : (
+                paperPortfolio.trades.map((tr) => {
+                  const hasRealized = Math.abs(tr.realizedPnlUsd) > 1e-6;
+                  const isPosPnl = tr.realizedPnlUsd >= 0;
+                  const timeStr = new Date(tr.timestamp).toLocaleTimeString([], {
+                    hour: '2-digit',
+                    minute: '2-digit',
+                    second: '2-digit',
+                    hour12: false
+                  });
+                  return (
+                    <div
+                      key={tr.id}
+                      className="p-2 rounded-[6px] bg-[#FAFAFA] border border-[#EAECEF] space-y-0.5"
+                    >
+                      <div className="flex items-center justify-between gap-1.5 tabular-nums">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span
+                            className={`font-bold shrink-0 ${
+                              tr.side === 'BUY' ? 'text-[#0ECB81]' : 'text-[#F6465D]'
+                            }`}
+                          >
+                            {tr.side}
+                          </span>
+                          <span className="font-semibold text-[#1E2329] truncate">
+                            {tr.quantity} {tr.symbol}
+                          </span>
+                          <span className="text-[#707A8A] shrink-0">@ ${formatAssetPrice(tr.price, true)}</span>
+                        </div>
+
+                        <span className="px-1 py-0.5 rounded bg-white border border-[#EAECEF] text-[9px] text-[#707A8A] shrink-0">
+                          {tr.source === 'AI_AGENT'
+                            ? 'AI'
+                            : tr.source === 'RULE_TRIGGER'
+                            ? 'RULE'
+                            : 'SPOT'}
                         </span>
-                        <span className="font-semibold text-[#1E2329] truncate">
-                          {tr.quantity} {tr.unit}
-                        </span>
-                        <span className="text-[#707A8A]">@ ${formatAssetPrice(tr.price, true)}</span>
                       </div>
 
-                      <span className="px-1 py-0.5 rounded bg-white border border-[#EAECEF] text-[9px] text-[#707A8A] shrink-0">
-                        {tr.source === 'AI_AGENT' ? 'AI' : tr.source === 'RULE_TRIGGER' ? 'RULE' : 'SPOT'}
-                      </span>
-                    </div>
-
-                    <div className="flex items-center justify-between text-[10px] text-[#707A8A] tabular-nums">
-                      <span>
-                        {timeStr} • {formatUsdPlain(tr.notionalUsd)}
-                      </span>
-                      {hasRealized ? (
-                        <span
-                          className={`font-semibold ${
-                            isPosPnl ? 'text-[#0ECB81]' : 'text-[#F6465D]'
-                          }`}
-                        >
-                          PnL {formatUsdSigned(tr.realizedPnlUsd)}
+                      <div className="flex items-center justify-between text-[10px] text-[#707A8A] tabular-nums">
+                        <span>
+                          {timeStr} • {formatUsdPlain(tr.notionalUsd)}
                         </span>
-                      ) : (
-                        <span className="text-[#929AA5]">Opened</span>
+                        {hasRealized ? (
+                          <span
+                            className={`font-semibold ${
+                              isPosPnl ? 'text-[#0ECB81]' : 'text-[#F6465D]'
+                            }`}
+                          >
+                            PnL {formatUsdSigned(tr.realizedPnlUsd)}
+                          </span>
+                        ) : (
+                          <span className="text-[#929AA5]">Filled</span>
+                        )}
+                      </div>
+
+                      {tr.reasoning && (
+                        <div className="text-[9.5px] font-sans text-[#707A8A] truncate" title={tr.reasoning}>
+                          {tr.aiModel ? `${tr.aiModel}: ` : ''}
+                          {tr.reasoning}
+                        </div>
                       )}
                     </div>
-
-                    {tr.reasoning && (
-                      <div className="text-[9.5px] font-sans text-[#707A8A] truncate" title={tr.reasoning}>
-                        {tr.aiModel ? `${tr.aiModel}: ` : ''}
-                        {tr.reasoning}
-                      </div>
-                    )}
-                  </div>
-                );
-              })
-            )}
+                  );
+                })
+              )}
+            </div>
           </div>
         ) : (
           <div className="flex-1 min-h-0 overflow-y-auto scrollbar-none p-2.5 space-y-2 font-mono text-[10.5px]">

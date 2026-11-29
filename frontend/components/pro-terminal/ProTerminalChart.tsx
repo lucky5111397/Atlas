@@ -8,10 +8,12 @@ import {
   type IChartApi,
   type IPriceLine,
   type ISeriesApi,
+  type SeriesMarker,
   type UTCTimestamp
 } from 'lightweight-charts';
 import { Activity } from 'lucide-react';
 import type { AgentConfig, OrderBookEntry } from '../../../shared/types/agentConfig';
+import type { PaperPortfolioState, PaperTradeRecord } from '../../hooks/usePaperPortfolio';
 import { formatAssetPrice, getPriceDecimals, type CryptoAsset } from '../../lib/cryptoAssets';
 import type { ChartTf, LiveCandleBar } from '../../hooks/useProTerminalFeeds';
 
@@ -25,8 +27,13 @@ interface ProTerminalChartProps {
   asks: OrderBookEntry[];
   lastPrice: number;
   feedSource: 'backpack' | 'binance';
-  agentConfig: AgentConfig | null;
-  onOpenRulesModal: () => void;
+  agentConfig?: AgentConfig | null;
+  paperPortfolio?: PaperPortfolioState;
+  onClosePosition?: (symbol: string, price: number) => Promise<{ success: boolean; error?: string }>;
+  onOpenRulesModal?: () => void;
+  showAgentControls?: boolean;
+  headerRightSlot?: React.ReactNode;
+  className?: string;
 }
 
 const TF_BUTTONS: { label: string; value: ChartTf }[] = [
@@ -90,6 +97,58 @@ function formatBarDate(timestampSec: number, tf: ChartTf): string {
   return `${yyyy}/${mm}/${dd} ${hh}:${min}`;
 }
 
+function alignTradesToChartMarkers(
+  trades: PaperTradeRecord[],
+  candles: LiveCandleBar[]
+): SeriesMarker<UTCTimestamp>[] {
+  if (!candles.length || !trades.length) return [];
+  const firstCandleTime = candles[0].time;
+  const chronologicalTrades = [...trades].sort((a, b) => a.timestamp - b.timestamp);
+  const markers: Array<{ barTime: number; seq: number; marker: SeriesMarker<UTCTimestamp> }> = [];
+
+  chronologicalTrades.forEach((tr, seq) => {
+    const tradeSec = Math.floor(tr.timestamp / 1000);
+    if (tradeSec < firstCandleTime) return;
+
+    // Binary search latest candle bar with bar.time <= tradeSec
+    let lo = 0;
+    let hi = candles.length - 1;
+    let bestIdx = 0;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      if (candles[mid].time <= tradeSec) {
+        bestIdx = mid;
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
+    }
+
+    const barTime = candles[bestIdx].time;
+    const isBuy = tr.side === 'BUY';
+    const srcPrefix = tr.source === 'AI_AGENT' ? 'AI ' : tr.source === 'RULE_TRIGGER' ? 'RULE ' : '';
+    const qtyLabel = tr.quantity >= 1 ? tr.quantity.toFixed(2).replace(/\.00$/, '') : tr.quantity.toFixed(4).replace(/0+$/, '').replace(/\.$/, '');
+    const priceLabel = formatAssetPrice(tr.price, true);
+
+    markers.push({
+      barTime,
+      seq,
+      marker: {
+        time: barTime as UTCTimestamp,
+        position: isBuy ? 'belowBar' : 'aboveBar',
+        color: isBuy ? '#0ECB81' : '#F6465D',
+        shape: isBuy ? 'arrowUp' : 'arrowDown',
+        size: 1.5,
+        id: tr.id,
+        text: `${srcPrefix}${isBuy ? 'B' : 'S'} ${qtyLabel} @ $${priceLabel}`
+      }
+    });
+  });
+
+  markers.sort((a, b) => (a.barTime !== b.barTime ? a.barTime - b.barTime : a.seq - b.seq));
+  return markers.map((m) => m.marker);
+}
+
 export const ProTerminalChart: React.FC<ProTerminalChartProps> = ({
   currentAsset,
   candles,
@@ -100,12 +159,18 @@ export const ProTerminalChart: React.FC<ProTerminalChartProps> = ({
   asks,
   lastPrice,
   feedSource,
-  agentConfig,
-  onOpenRulesModal
+  agentConfig = null,
+  paperPortfolio,
+  onClosePosition,
+  onOpenRulesModal,
+  showAgentControls = true,
+  headerRightSlot,
+  className
 }) => {
   const [activeTab, setActiveTab] = useState<'chart' | 'depth' | 'info'>('chart');
   const [showIndicators, setShowIndicators] = useState(true);
   const [showTriggerLine, setShowTriggerLine] = useState(true);
+  const [showOrderMarkers, setShowOrderMarkers] = useState(true);
   const [magnetCrosshair, setMagnetCrosshair] = useState(false);
   const [hoveredBar, setHoveredBar] = useState<LiveCandleBar | null>(null);
 
@@ -117,12 +182,46 @@ export const ProTerminalChart: React.FC<ProTerminalChartProps> = ({
   const ma99SeriesRef = useRef<ISeriesApi<'Line'> | null>(null);
   const volSeriesRef = useRef<ISeriesApi<'Histogram'> | null>(null);
   const triggerLineRef = useRef<IPriceLine | null>(null);
+  const positionLineRef = useRef<IPriceLine | null>(null);
+  const markersRef = useRef<SeriesMarker<UTCTimestamp>[]>([]);
   const lastPlottedTimeRef = useRef<number>(0);
   const datasetKeyRef = useRef<string>('');
 
   const orderedCandles = useMemo(() => dedupeAndSortCandles(candles), [candles]);
   const candlesRef = useRef<LiveCandleBar[]>(orderedCandles);
   candlesRef.current = orderedCandles;
+
+  const activePair = `${currentAsset.unit}/USDC`;
+  const activePosition = useMemo(() => {
+    const pos = paperPortfolio?.positions?.[activePair];
+    return pos && Math.abs(pos.quantity) >= 1e-8 ? pos : null;
+  }, [paperPortfolio?.positions, activePair]);
+
+  const activePositionPnl = useMemo(() => {
+    if (!activePosition) return null;
+    const absQty = Math.abs(activePosition.quantity);
+    const isLong = activePosition.quantity > 0;
+    const mark = lastPrice > 0 ? lastPrice : activePosition.avgEntryPrice;
+    const pnlUsd = isLong
+      ? (mark - activePosition.avgEntryPrice) * absQty
+      : (activePosition.avgEntryPrice - mark) * absQty;
+    const costBasis = absQty * activePosition.avgEntryPrice;
+    const pnlPct = costBasis > 0 ? (pnlUsd / costBasis) * 100 : 0;
+    return { isLong, absQty, pnlUsd, pnlPct };
+  }, [activePosition, lastPrice]);
+
+  const activeSymbolTrades = useMemo(() => {
+    const allTrades = paperPortfolio?.trades || [];
+    return allTrades.filter(
+      (t) => t.symbol.replace('_', '/').toUpperCase() === activePair
+    );
+  }, [paperPortfolio?.trades, activePair]);
+
+  const orderMarkers = useMemo(
+    () => (showOrderMarkers ? alignTradesToChartMarkers(activeSymbolTrades, orderedCandles) : []),
+    [showOrderMarkers, activeSymbolTrades, orderedCandles]
+  );
+  markersRef.current = orderMarkers;
 
   const ma7 = useMemo(() => computeMaSeries(orderedCandles, 7), [orderedCandles]);
   const ma25 = useMemo(() => computeMaSeries(orderedCandles, 25), [orderedCandles]);
@@ -245,6 +344,7 @@ export const ProTerminalChart: React.FC<ProTerminalChartProps> = ({
       ma99SeriesRef.current = null;
       volSeriesRef.current = null;
       triggerLineRef.current = null;
+      positionLineRef.current = null;
       datasetKeyRef.current = '';
       lastPlottedTimeRef.current = 0;
     };
@@ -300,6 +400,46 @@ export const ProTerminalChart: React.FC<ProTerminalChartProps> = ({
       });
     }
   }, [agentConfig, showTriggerLine, lastPrice, activeTab, currentAsset.unit]);
+
+  // TradingView-style horizontal entry price line for active paper position on current pair
+  useEffect(() => {
+    const cSeries = candleSeriesRef.current;
+    if (!cSeries) return;
+    if (positionLineRef.current) {
+      try { cSeries.removePriceLine(positionLineRef.current); } catch {}
+      positionLineRef.current = null;
+    }
+    if (activeTab !== 'chart' || !showOrderMarkers || !activePosition || !activePositionPnl) {
+      return;
+    }
+
+    const sign = activePositionPnl.pnlUsd >= 0 ? '+' : '-';
+    const absUsd = Math.abs(activePositionPnl.pnlUsd).toFixed(2);
+    const qtyText =
+      activePositionPnl.absQty >= 1
+        ? activePositionPnl.absQty.toFixed(2).replace(/\.00$/, '')
+        : activePositionPnl.absQty.toFixed(4).replace(/0+$/, '').replace(/\.$/, '');
+
+    positionLineRef.current = cSeries.createPriceLine({
+      price: activePosition.avgEntryPrice,
+      color: activePositionPnl.isLong ? '#0ECB81' : '#F6465D',
+      lineWidth: 2,
+      lineStyle: 0,
+      axisLabelVisible: true,
+      title: `${activePositionPnl.isLong ? 'LONG' : 'SHORT'} ${qtyText} ${currentAsset.unit} • ${sign}$${absUsd}`
+    });
+  }, [activeTab, showOrderMarkers, activePosition, activePositionPnl, currentAsset.unit]);
+
+  // Apply TradingView-style Buy/Sell candle execution markers cleanly whenever trades or candles update
+  useEffect(() => {
+    const cSeries = candleSeriesRef.current;
+    if (!cSeries || activeTab !== 'chart') return;
+    try {
+      cSeries.setMarkers(orderMarkers);
+    } catch {
+      // Series not initialized with bars yet
+    }
+  }, [orderMarkers, activeTab]);
 
   useEffect(() => {
     if (activeTab !== 'chart') return;
@@ -357,6 +497,7 @@ export const ProTerminalChart: React.FC<ProTerminalChartProps> = ({
       chart.timeScale().fitContent();
       datasetKeyRef.current = key;
       lastPlottedTimeRef.current = lastBar.time;
+      try { cSeries.setMarkers(markersRef.current); } catch {}
     } else {
       cSeries.update({
         time: lastBar.time as UTCTimestamp,
@@ -419,7 +560,12 @@ export const ProTerminalChart: React.FC<ProTerminalChartProps> = ({
   }, [bids, asks]);
 
   return (
-    <div className="flex-[58] min-h-[260px] lg:min-h-0 bg-white rounded-[8px] border border-[#EAECEF] flex flex-col overflow-hidden">
+    <div
+      className={
+        className ||
+        'flex-[58] min-h-[260px] lg:min-h-0 bg-white rounded-[8px] border border-[#EAECEF] flex flex-col overflow-hidden'
+      }
+    >
       {/* Top Tab Header + Active Agent Pill */}
       <div className="h-[40px] px-3 border-b border-[#F0F1F2] bg-white flex items-center justify-between gap-2 text-[12px] shrink-0">
         <div className="flex items-center h-full gap-5">
@@ -448,41 +594,47 @@ export const ProTerminalChart: React.FC<ProTerminalChartProps> = ({
           ))}
         </div>
 
-        {/* Active No-Code Agent Status Pill */}
-        <div className="flex items-center gap-2 bg-[#FAFAFA] px-2.5 py-1 rounded-[6px] border border-[#EAECEF] text-[10px]">
-          <span className="flex h-2 w-2 relative shrink-0">
-            {agentConfig?.active && (
-              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-[#0ECB81] opacity-75" />
-            )}
-            <span
-              className={`relative inline-flex rounded-full h-2 w-2 ${
-                agentConfig?.active ? 'bg-[#0ECB81]' : 'bg-[#929AA5]'
-              }`}
-            />
-          </span>
-          <span className="font-mono font-semibold text-[#1E2329] whitespace-nowrap">
-            AGENT: {agentConfig?.active ? 'ACTIVE' : 'PAUSED'}
-          </span>
-          <span className="text-[#EAECEF] hidden md:inline">|</span>
-          <span className="text-[#707A8A] hidden md:inline truncate max-w-[140px]">
-            <span className="font-medium text-[#1E2329]">
-              {agentConfig?.name || 'Momentum Guard'}
+        {/* Right Header Slot (Agent Pill in Terminal, Feed Pill in Markets) */}
+        {headerRightSlot ? (
+          headerRightSlot
+        ) : showAgentControls ? (
+          <div className="flex items-center gap-2 bg-[#FAFAFA] px-2.5 py-1 rounded-[6px] border border-[#EAECEF] text-[10px]">
+            <span className="flex h-2 w-2 relative shrink-0">
+              {agentConfig?.active && (
+                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-[#0ECB81] opacity-75" />
+              )}
+              <span
+                className={`relative inline-flex rounded-full h-2 w-2 ${
+                  agentConfig?.active ? 'bg-[#0ECB81]' : 'bg-[#929AA5]'
+                }`}
+              />
             </span>
-          </span>
-          <span className="text-[#EAECEF] hidden xl:inline">|</span>
-          <span className="text-[#F6465D] font-mono font-semibold hidden xl:inline whitespace-nowrap">
-            {agentConfig?.action || 'BUY'} {triggerAssetUnit}{' '}
-            {agentConfig?.trigger?.type === 'PRICE_BELOW' ? '<=' : '>='} $
-            {agentConfig?.trigger?.targetPrice ?? 3030}
-          </span>
-          <button
-            type="button"
-            onClick={onOpenRulesModal}
-            className="text-[#1E2329] hover:text-[#0ECB81] font-semibold underline whitespace-nowrap"
-          >
-            Configure ↗
-          </button>
-        </div>
+            <span className="font-mono font-semibold text-[#1E2329] whitespace-nowrap">
+              AGENT: {agentConfig?.active ? 'ACTIVE' : 'PAUSED'}
+            </span>
+            <span className="text-[#EAECEF] hidden md:inline">|</span>
+            <span className="text-[#707A8A] hidden md:inline truncate max-w-[140px]">
+              <span className="font-medium text-[#1E2329]">
+                {agentConfig?.name || 'Momentum Guard'}
+              </span>
+            </span>
+            <span className="text-[#EAECEF] hidden xl:inline">|</span>
+            <span className="text-[#F6465D] font-mono font-semibold hidden xl:inline whitespace-nowrap">
+              {agentConfig?.action || 'BUY'} {triggerAssetUnit}{' '}
+              {agentConfig?.trigger?.type === 'PRICE_BELOW' ? '<=' : '>='} $
+              {agentConfig?.trigger?.targetPrice ?? 3030}
+            </span>
+            {onOpenRulesModal && (
+              <button
+                type="button"
+                onClick={onOpenRulesModal}
+                className="text-[#1E2329] hover:text-[#0ECB81] font-semibold underline whitespace-nowrap"
+              >
+                Configure ↗
+              </button>
+            )}
+          </div>
+        ) : null}
       </div>
 
       {/* Timeframe & Tools Toolbar */}
@@ -528,18 +680,37 @@ export const ProTerminalChart: React.FC<ProTerminalChartProps> = ({
               <path d="M12 2v20M2 12h20" />
             </svg>
           </button>
-          <button
-            type="button"
-            title={showTriggerLine ? 'Hide Agent Trigger Line' : 'Show Agent Trigger Line'}
-            onClick={() => setShowTriggerLine((prev) => !prev)}
-            className={`p-1 rounded transition ${
-              showTriggerLine ? 'bg-[#FFF7ED] text-[#EA580C]' : 'text-[#707A8A] hover:bg-[#F5F5F5]'
-            }`}
-          >
-            <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="1.8" viewBox="0 0 24 24">
-              <path d="M4 6h16M4 12h16M4 18h7" />
-            </svg>
-          </button>
+          {showAgentControls && (
+            <>
+              <button
+                type="button"
+                title={showTriggerLine ? 'Hide Agent Trigger Line' : 'Show Agent Trigger Line'}
+                onClick={() => setShowTriggerLine((prev) => !prev)}
+                className={`p-1 rounded transition ${
+                  showTriggerLine ? 'bg-[#FFF7ED] text-[#EA580C]' : 'text-[#707A8A] hover:bg-[#F5F5F5]'
+                }`}
+              >
+                <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="1.8" viewBox="0 0 24 24">
+                  <path d="M4 6h16M4 12h16M4 18h7" />
+                </svg>
+              </button>
+              <button
+                type="button"
+                title={showOrderMarkers ? 'Hide Position & Order Markers' : 'Show Position & Order Markers'}
+                onClick={() => setShowOrderMarkers((prev) => !prev)}
+                className={`px-1.5 py-0.5 rounded text-[10.5px] font-medium transition flex items-center gap-1 ${
+                  showOrderMarkers
+                    ? 'bg-[#E6F9F1] text-[#03A66D]'
+                    : 'text-[#707A8A] hover:bg-[#F5F5F5] hover:text-[#1E2329]'
+                }`}
+              >
+                <span>Orders</span>
+                {activeSymbolTrades.length > 0 && (
+                  <span className="font-mono text-[9.5px] font-bold">({activeSymbolTrades.length})</span>
+                )}
+              </button>
+            </>
+          )}
           <button
             type="button"
             title="Fit Chart Scale"
@@ -647,6 +818,41 @@ export const ProTerminalChart: React.FC<ProTerminalChartProps> = ({
               </div>
             )}
 
+            {/* TradingView-style Open Paper Position Tag directly on Chart */}
+            {showOrderMarkers && activePosition && activePositionPnl && (
+              <div className="absolute top-1.5 right-16 z-20 flex items-center rounded-[5px] border border-[#EAECEF] bg-white/95 backdrop-blur-sm shadow-sm font-mono text-[10.5px] tabular-nums overflow-hidden">
+                <span
+                  className={`px-2 py-0.5 font-bold text-white ${
+                    activePositionPnl.isLong ? 'bg-[#0ECB81]' : 'bg-[#F6465D]'
+                  }`}
+                >
+                  {activePositionPnl.isLong ? 'LONG' : 'SHORT'} {activePositionPnl.absQty} {currentAsset.unit}
+                </span>
+                <span className="px-2 py-0.5 text-[#707A8A] border-r border-[#EAECEF]">
+                  Entry <strong className="text-[#1E2329]">${formatAssetPrice(activePosition.avgEntryPrice, true)}</strong>
+                </span>
+                <span
+                  className={`px-2 py-0.5 font-bold ${
+                    activePositionPnl.pnlUsd >= 0 ? 'text-[#0ECB81]' : 'text-[#F6465D]'
+                  }`}
+                >
+                  {activePositionPnl.pnlUsd >= 0 ? '+' : '-'}${Math.abs(activePositionPnl.pnlUsd).toFixed(2)} (
+                  {activePositionPnl.pnlPct >= 0 ? '+' : ''}
+                  {activePositionPnl.pnlPct.toFixed(2)}%)
+                </span>
+                {onClosePosition && (
+                  <button
+                    type="button"
+                    title="Close Open Position on Chart"
+                    onClick={() => void onClosePosition(activePair, lastPrice || activePosition.avgEntryPrice)}
+                    className="px-2 py-0.5 bg-[#FAFAFA] hover:bg-[#FDECEF] text-[#707A8A] hover:text-[#F6465D] border-l border-[#EAECEF] font-bold transition"
+                  >
+                    ✕
+                  </button>
+                )}
+              </div>
+            )}
+
             {/* Floating Volume Legend */}
             {activeBar && (
               <div className="pointer-events-none absolute left-3 bottom-[22%] z-10 flex items-center gap-3 text-[10px] font-mono tabular-nums text-[#707A8A]">
@@ -730,13 +936,15 @@ export const ProTerminalChart: React.FC<ProTerminalChartProps> = ({
                   {currentAsset.category} • {currentAsset.badge}
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={onOpenRulesModal}
-                className="px-3 py-1.5 rounded-[6px] bg-[#1E2329] text-white text-[11px] font-sans font-semibold"
-              >
-                Edit No-Code Rules
-              </button>
+              {onOpenRulesModal && (
+                <button
+                  type="button"
+                  onClick={onOpenRulesModal}
+                  className="px-3 py-1.5 rounded-[6px] bg-[#1E2329] text-white text-[11px] font-sans font-semibold"
+                >
+                  Edit No-Code Rules
+                </button>
+              )}
             </div>
             <div className="grid grid-cols-3 gap-3">
               <div className="p-2.5 rounded-[6px] bg-[#FAFAFA] border border-[#EAECEF]">

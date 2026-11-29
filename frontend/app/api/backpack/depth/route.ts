@@ -1,5 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { findCryptoAsset, isBackpackSupportedSymbol } from '@/lib/cryptoAssets';
+import {
+  findCryptoAsset,
+  getBackpackFeedSymbol,
+  isBackpackSupportedSymbol
+} from '@/lib/cryptoAssets';
 import { requireServerFirebaseAuth } from '@/lib/verifyServerAuth';
 
 type DepthPair = [string, string];
@@ -36,11 +40,12 @@ export async function GET(req: NextRequest) {
   const symbol = searchParams.get('symbol') || 'ETH_USDC';
   const cleanSymbol = symbol.replace('BINANCE:', '').replace('USDT', '_USDC').toUpperCase();
   const asset = findCryptoAsset(cleanSymbol);
+  const feedSymbol = getBackpackFeedSymbol(asset);
 
-  // 1. Try Backpack API depth for natively supported markets
-  if (isBackpackSupportedSymbol(asset.bpSymbol)) {
+  // 1. Try Backpack API depth for natively supported spot & perp markets
+  if (isBackpackSupportedSymbol(feedSymbol)) {
     try {
-      const res = await fetch(`https://api.backpack.exchange/api/v1/depth?symbol=${asset.bpSymbol}`, {
+      const res = await fetch(`https://api.backpack.exchange/api/v1/depth?symbol=${feedSymbol}`, {
         headers: { 'User-Agent': 'Atlas-Client/1.0' },
         cache: 'no-store'
       });
@@ -49,14 +54,15 @@ export async function GET(req: NextRequest) {
         if (data && Array.isArray(data.bids) && Array.isArray(data.asks) && data.bids.length > 0) {
           return NextResponse.json({
             ...normalizeDepth(data.bids, data.asks),
-            source: 'backpack'
+            source: 'backpack',
+            feedSymbol
           });
         }
       }
     } catch {}
   }
 
-  // 2. Try Binance depth for L1 & L2 tokens or fallback
+  // 2. Fallback to Binance Spot depth if Backpack unavailable
   try {
     const binanceSymbol = `${asset.id}USDT`;
     const bRes = await fetch(`https://api.binance.com/api/v3/depth?symbol=${binanceSymbol}&limit=50`, {
@@ -68,16 +74,17 @@ export async function GET(req: NextRequest) {
       if (bData && Array.isArray(bData.bids) && Array.isArray(bData.asks) && bData.bids.length > 0) {
         return NextResponse.json({
           ...normalizeDepth(bData.bids, bData.asks),
-          source: 'binance'
+          source: 'binance',
+          feedSymbol
         });
       }
     }
   } catch {}
 
-  // 3. Fallback: deterministic synthetic order book levels around current asset price
+  // 3. Fallback synthetic depth levels if offline
   const mid = asset.defaultPrice;
   const step = mid * 0.0006;
-  const decimals = mid < 1 ? 4 : mid < 100 ? 3 : 2;
+  const decimals = mid < 0.2 ? 5 : mid < 1 ? 4 : mid < 100 ? 3 : 2;
   const bids: DepthPair[] = [];
   const asks: DepthPair[] = [];
 
@@ -90,5 +97,5 @@ export async function GET(req: NextRequest) {
     asks.push([askPrice, askQty]);
   }
 
-  return NextResponse.json({ bids, asks, source: 'fallback' });
+  return NextResponse.json({ bids, asks, source: 'fallback', feedSymbol });
 }

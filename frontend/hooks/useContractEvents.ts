@@ -6,6 +6,16 @@ import { authFetch } from '../lib/authFetch';
 import { useAuth } from '../context/AuthContext';
 import type { TradeEventPayload, AgentConfig } from '../../shared/types/agentConfig';
 
+export interface KillSwitchToggleResult {
+  ok: boolean;
+  active: boolean;
+  deactivatedCount?: number;
+  cancelledOrdersCount?: number;
+  closedPositionsCount?: number;
+  rejectedPendingCount?: number;
+  error?: string;
+}
+
 export interface ContractEventsState {
   events: TradeEventPayload[];
   pendingTrades: TradeEventPayload[];
@@ -13,12 +23,17 @@ export interface ContractEventsState {
   priceSource: 'live' | 'mock';
   isConnected: boolean;
   agentConfig: AgentConfig | null;
+  killSwitchActive: boolean;
   actionError: string | null;
   clearActionError: () => void;
   refreshStatus: () => Promise<void>;
   approveTrade: (tradeId: string) => Promise<boolean>;
   rejectTrade: (tradeId: string) => Promise<boolean>;
   triggerKillSwitch: () => Promise<boolean>;
+  toggleKillSwitch: (
+    nextActive?: boolean,
+    marketPrices?: Record<string, number>
+  ) => Promise<KillSwitchToggleResult>;
   nudgePrice: (delta: number) => Promise<boolean>;
   simulateTrade: (params: { amount: number; price: number; status?: string; reason?: string }) => Promise<boolean>;
 }
@@ -30,6 +45,7 @@ export function useContractEvents(): ContractEventsState {
   const [priceSource, setPriceSource] = useState<'live' | 'mock'>('live');
   const [isConnected, setIsConnected] = useState<boolean>(false);
   const [agentConfig, setAgentConfig] = useState<AgentConfig | null>(null);
+  const [killSwitchActive, setKillSwitchActive] = useState<boolean>(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
 
@@ -52,6 +68,9 @@ export function useContractEvents(): ContractEventsState {
         const data = await res.json();
         if (data.currentPrice) setCurrentPrice(data.currentPrice);
         if (data.config) setAgentConfig(data.config);
+        if (typeof data.killSwitchActive === 'boolean') {
+          setKillSwitchActive(data.killSwitchActive);
+        }
       }
       if (eventsRes.ok) {
         const data = await eventsRes.json();
@@ -66,6 +85,7 @@ export function useContractEvents(): ContractEventsState {
     if (!user) {
       setEvents([]);
       setAgentConfig(null);
+      setKillSwitchActive(false);
       setIsConnected(false);
       setActionError(null);
       if (wsRef.current) {
@@ -108,6 +128,8 @@ export function useContractEvents(): ContractEventsState {
               setEvents(Array.isArray(msg.data) ? msg.data : []);
             } else if (msg.type === 'CONFIG_UPDATED') {
               setAgentConfig(msg.data);
+            } else if (msg.type === 'KILL_SWITCH_STATE') {
+              setKillSwitchActive(Boolean(msg.data?.active));
             } else if (msg.type === 'PAPER_PORTFOLIO_UPDATED' && typeof window !== 'undefined') {
               window.dispatchEvent(
                 new CustomEvent('atlas:paper-portfolio-updated', { detail: msg.data })
@@ -212,26 +234,57 @@ export function useContractEvents(): ContractEventsState {
     }
   };
 
-  const triggerKillSwitch = async (): Promise<boolean> => {
+  const toggleKillSwitch = async (
+    nextActive = !killSwitchActive,
+    marketPrices?: Record<string, number>
+  ): Promise<KillSwitchToggleResult> => {
     setActionError(null);
     try {
       const res = await authFetch(`${BACKEND_HTTP_URL}/api/kill-switch`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' }
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          active: nextActive,
+          ...(marketPrices ? { marketPrices } : {})
+        })
       });
       const json = await res.json().catch(() => ({}));
       if (!res.ok) {
-        setActionError(json.error || 'Failed to persist kill switch state. Please retry.');
-        return false;
+        const errMsg = json.error || 'Failed to persist kill switch state. Please retry.';
+        setActionError(errMsg);
+        return { ok: false, active: killSwitchActive, error: errMsg };
+      }
+      const resultingActive = typeof json.active === 'boolean' ? json.active : nextActive;
+      setKillSwitchActive(resultingActive);
+      if (resultingActive) {
+        setAgentConfig((prev) => (prev ? { ...prev, active: false } : prev));
+      }
+      if (json.portfolio && typeof window !== 'undefined') {
+        window.dispatchEvent(
+          new CustomEvent('atlas:paper-portfolio-updated', { detail: json.portfolio })
+        );
       }
       if (json.event) {
         setEvents((prev) => [json.event, ...prev.filter((e) => e.tradeId !== json.event.tradeId)]);
       }
-      return true;
+      return {
+        ok: true,
+        active: resultingActive,
+        deactivatedCount: Number(json.deactivatedCount ?? 0),
+        cancelledOrdersCount: Number(json.cancelledOrdersCount ?? 0),
+        closedPositionsCount: Number(json.closedPositionsCount ?? 0),
+        rejectedPendingCount: Number(json.rejectedPendingCount ?? 0)
+      };
     } catch {
-      setActionError('Unable to reach server for kill switch. Please retry.');
-      return false;
+      const errMsg = 'Unable to reach server for kill switch. Please retry.';
+      setActionError(errMsg);
+      return { ok: false, active: killSwitchActive, error: errMsg };
     }
+  };
+
+  const triggerKillSwitch = async (): Promise<boolean> => {
+    const res = await toggleKillSwitch(true);
+    return res.ok;
   };
 
   const nudgePrice = async (delta: number): Promise<boolean> => {
@@ -288,12 +341,14 @@ export function useContractEvents(): ContractEventsState {
     priceSource,
     isConnected,
     agentConfig,
+    killSwitchActive,
     actionError,
     clearActionError,
     refreshStatus: fetchInitialStatus,
     approveTrade,
     rejectTrade,
     triggerKillSwitch,
+    toggleKillSwitch,
     nudgePrice,
     simulateTrade
   };

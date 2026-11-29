@@ -50,7 +50,7 @@ import {
   createStrategyDraftGenerator,
   type StrategyDraftGenerator
 } from './ai/strategyDraft.js';
-import { interpretPaperTradeWithAi } from './ai/paperTradeAgent.js';
+import { interpretPaperTradeWithAi, type PaperTradeConstraints } from './ai/paperTradeAgent.js';
 import {
   applyPaperTradeToState,
   buildPaperPortfolioSummary,
@@ -684,6 +684,232 @@ export function createAgentRunnerApp(deps: AgentRunnerAppDeps): Express {
   const requireAuditReadAuth = createRequireFirebaseOrMcpAuth('read:audit', authDeps);
 
   const aiDraftGenerator = deps.aiDraftGenerator ?? createStrategyDraftGenerator();
+  const haltedUsers = new Set<string>();
+
+  function assertTradingNotHalted(uid: string, res: Response): boolean {
+    if (haltedUsers.has(uid)) {
+      res.status(423).json({
+        error: 'Emergency Kill Switch is ON: all trading is halted. Toggle Kill Switch OFF to resume.',
+        code: 'KILL_SWITCH_ACTIVE'
+      });
+      return false;
+    }
+    return true;
+  }
+
+  function escapeCsvCell(value: unknown): string {
+    const raw = String(value ?? '');
+    if (/[",\r\n]/.test(raw)) {
+      return `"${raw.replace(/"/g, '""')}"`;
+    }
+    return raw;
+  }
+
+  /**
+   * Cancels matching active strategies, resting limit orders, open paper positions,
+   * and pending approvals either for a specific symbol ('SOL/USDC') or 'ALL'.
+   */
+  async function cancelUserTradesAndPositions(params: {
+    uid: string;
+    targetSymbol: string | 'ALL';
+    clientMarketPrices?: Record<string, number>;
+    reasonPrefix: string;
+    actorType?: AuditActorType;
+    correlationId: string;
+  }) {
+    const { uid, targetSymbol, clientMarketPrices = {}, reasonPrefix, actorType = 'WEB', correlationId } = params;
+    const isAll = targetSymbol === 'ALL';
+    const normalizedTarget = isAll ? 'ALL' : targetSymbol.trim().toUpperCase().replace('_', '/');
+
+    // 1. Deactivate matching AI/Rule strategies
+    let deactivatedStrategies: AgentConfig[] = [];
+    if (isAll) {
+      deactivatedStrategies = await repos.deactivateAllStrategiesForUser(uid);
+      ruleEngine.deactivateAllForUser(uid);
+    } else {
+      const userStrategies = await repos.listStrategiesByUid(uid).catch(() => []);
+      for (const s of userStrategies) {
+        const sPair = (s.assetPair || s.trigger?.asset || 'ETH/USDC').toUpperCase().replace('_', '/');
+        if (sPair === normalizedTarget && s.active) {
+          const paused = await repos.setStrategyActiveForUser(uid, s.id, false).catch(() => null);
+          if (paused) {
+            ruleEngine.setUserConfig(uid, paused);
+            deactivatedStrategies.push(paused);
+          } else {
+            const localCopy = { ...s, active: false };
+            ruleEngine.setUserConfig(uid, localCopy);
+            deactivatedStrategies.push(localCopy);
+          }
+        }
+      }
+    }
+    for (const s of deactivatedStrategies) {
+      eventListener.broadcastToUser(uid, 'CONFIG_UPDATED', s);
+    }
+
+    // 2. Cancel matching resting limit orders across MatchingEngine + MongoDB
+    const cancelledIds = new Set<string>();
+    const engineOpen = matchingEngine.getOpenOrders(uid);
+    for (const ord of engineOpen) {
+      const ordSym = (ord.symbol || 'ETH/USDC').toUpperCase().replace('_', '/');
+      if (isAll || ordSym === normalizedTarget) {
+        if (matchingEngine.cancelOrderForUser(ord.id, uid) === 'CANCELLED') {
+          cancelledIds.add(ord.id);
+          const updatedOrd = matchingEngine.getOrderById(ord.id);
+          if (updatedOrd) {
+            await repos.updateExistingOrderState({ ...updatedOrd, finalizedReason: 'CANCELLED_BY_USER' }).catch(() => {});
+          }
+          await repos.cancelOrderForUser(uid, ord.id).catch(() => {});
+        }
+      }
+    }
+
+    const dbOpenOrders = await repos.listOpenOrdersByUid(uid).catch(() => []);
+    for (const dbOrd of dbOpenOrders) {
+      const ordSym = (dbOrd.symbol || 'ETH/USDC').toUpperCase().replace('_', '/');
+      if (isAll || ordSym === normalizedTarget) {
+        const dbRes = await repos.cancelOrderForUser(uid, dbOrd.id).catch(() => 'NOT_FOUND');
+        const engRes = matchingEngine.cancelOrderForUser(dbOrd.id, uid);
+        if (dbRes === 'CANCELLED' || engRes === 'CANCELLED') {
+          cancelledIds.add(dbOrd.id);
+        }
+      }
+    }
+
+    // 3. Flatten matching open paper positions (AI Agent + Manual Spot)
+    let closedPositionsCount = 0;
+    let latestPortfolio = await repos.getOrCreatePaperPortfolio(uid).catch(() => null);
+    const closedTrades: Array<{
+      id: string;
+      symbol: string;
+      side: 'BUY' | 'SELL';
+      quantity: number;
+      price: number;
+      realizedPnlUsd: number;
+    }> = [];
+
+    const matchingPositions = latestPortfolio
+      ? Object.values(latestPortfolio.positions || {}).filter((p) => {
+          if (Math.abs(p.quantity) < 1e-8) return false;
+          if (isAll) return true;
+          return p.symbol.toUpperCase().replace('_', '/') === normalizedTarget;
+        })
+      : [];
+
+    if (matchingPositions.length > 0 && latestPortfolio) {
+      const openSymbols = matchingPositions.map((p) => p.symbol);
+      const liveQuoteResult = await quoteService
+        .getQuotes(openSymbols)
+        .catch(() => ({ quotes: {} as Record<string, { price: number }> }));
+
+      for (const pos of matchingPositions) {
+        const unit = pos.unit || pos.symbol.split('/')[0] || pos.symbol;
+        const liveQ = liveQuoteResult.quotes[pos.symbol]?.price;
+        const clientQ =
+          Number(clientMarketPrices[pos.symbol]) ||
+          Number(clientMarketPrices[`${unit}_USDC`]) ||
+          Number(clientMarketPrices[unit]) ||
+          0;
+        const fallbackQ =
+          pos.symbol === 'ETH/USDC' && priceFeed.getCurrentPrice() > 0
+            ? priceFeed.getCurrentPrice()
+            : pos.avgEntryPrice;
+        const closePrice =
+          liveQ && liveQ > 0 ? liveQ : clientQ > 0 ? clientQ : fallbackQ > 0 ? fallbackQ : pos.avgEntryPrice;
+        const closeSide: 'BUY' | 'SELL' = pos.quantity > 0 ? 'SELL' : 'BUY';
+
+        try {
+          const closedRes = await repos.executePaperTradeForUser(uid, {
+            symbol: pos.symbol,
+            side: closeSide,
+            orderType: 'MARKET',
+            quantity: Math.abs(pos.quantity),
+            price: closePrice,
+            source: actorType === 'AI_AGENT' ? 'AI_AGENT' : 'MANUAL',
+            reasoning: `${reasonPrefix}: closed ${pos.quantity > 0 ? 'LONG' : 'SHORT'} ${pos.symbol} @ $${closePrice}`,
+            correlationId
+          });
+          latestPortfolio = closedRes.portfolio;
+          closedPositionsCount++;
+          closedTrades.push({
+            id: closedRes.trade.id,
+            symbol: closedRes.trade.symbol,
+            side: closedRes.trade.side,
+            quantity: closedRes.trade.quantity,
+            price: closedRes.trade.price,
+            realizedPnlUsd: closedRes.trade.realizedPnlUsd
+          });
+
+          await eventListener.pushEventForUser(uid, {
+            tradeId: closedRes.trade.id,
+            timestamp: closedRes.trade.timestamp,
+            status: 'EXECUTED',
+            asset: closedRes.trade.symbol,
+            action: closedRes.trade.side,
+            amount: closedRes.trade.quantity,
+            price: closedRes.trade.price,
+            reason: closedRes.trade.reasoning,
+            mode: 'PAPER',
+            correlationId
+          });
+
+          await tryAppendBestEffortAudit({
+            firebaseUid: uid,
+            correlationId,
+            actorType,
+            mode: 'PAPER',
+            eventType: isAll ? 'KILL_SWITCH_FLATTEN' : 'TRADE_CANCELLED',
+            status: 'EXECUTED',
+            outcome: 'CANCELLED',
+            symbol: closedRes.trade.symbol,
+            side: closedRes.trade.side,
+            quantity: closedRes.trade.quantity,
+            price: closedRes.trade.price,
+            tradeId: closedRes.trade.id,
+            reason: closedRes.trade.reasoning
+          });
+        } catch (closeErr) {
+          console.warn(
+            `[cancel] failed to flatten paper position ${pos.symbol}:`,
+            (closeErr as Error).message
+          );
+        }
+      }
+
+      if (closedPositionsCount > 0 && latestPortfolio) {
+        eventListener.broadcastToUser(uid, 'PAPER_PORTFOLIO_UPDATED', latestPortfolio);
+      }
+    }
+
+    // 4. Reject matching PENDING_APPROVAL trade requests
+    let rejectedPendingCount = 0;
+    const existingEvents = await repos.listTradeEventsByUid(uid, 50).catch(() => []);
+    for (const ev of existingEvents) {
+      const evPair = (ev.asset || '').toUpperCase().replace('_', '/');
+      if (ev.status === 'PENDING_APPROVAL' && (isAll || evPair === normalizedTarget)) {
+        await eventListener
+          .pushEventForUser(uid, {
+            ...ev,
+            timestamp: Date.now(),
+            status: 'REJECTED',
+            reason: `${reasonPrefix}: pending trade cancelled`,
+            correlationId
+          })
+          .catch(() => {});
+        rejectedPendingCount++;
+      }
+    }
+
+    return {
+      deactivatedStrategies,
+      deactivatedCount: deactivatedStrategies.length,
+      cancelledOrdersCount: cancelledIds.size,
+      closedPositionsCount,
+      rejectedPendingCount,
+      portfolio: latestPortfolio,
+      closedTrades
+    };
+  }
 
   const app = express();
   app.use(cors());
@@ -805,7 +1031,8 @@ export function createAgentRunnerApp(deps: AgentRunnerAppDeps): Express {
         currentPrice: priceFeed.getCurrentPrice(),
         config,
         vault: vaultState,
-        vaultAddress: userVaultAddr ?? contractClient.vaultAddress
+        vaultAddress: userVaultAddr ?? contractClient.vaultAddress,
+        killSwitchActive: haltedUsers.has(uid)
       });
     } catch (err) {
       handleRepositoryError(res, err, 'Failed to load status');
@@ -1001,6 +1228,9 @@ export function createAgentRunnerApp(deps: AgentRunnerAppDeps): Express {
     try {
       const uid = req.auth!.uid;
       const incoming = req.body || {};
+      if (incoming.active !== false && !assertTradingNotHalted(uid, res)) {
+        return;
+      }
       const saved = await repos.upsertStrategy(uid, incoming, {
         forcePaperMode: incoming.executionMode === 'PAPER'
       });
@@ -1079,6 +1309,80 @@ export function createAgentRunnerApp(deps: AgentRunnerAppDeps): Express {
       res.json({ portfolio, summary });
     } catch (err) {
       handleRepositoryError(res, err, 'Failed to load paper trading portfolio');
+    }
+  });
+
+  app.get('/api/paper/trades.csv', requirePortfolioReadAuth, async (req, res) => {
+    try {
+      const portfolio = await repos.getOrCreatePaperPortfolio(req.auth!.uid);
+      const header = [
+        'Trade ID',
+        'Timestamp (ISO)',
+        'Symbol',
+        'Asset',
+        'Side',
+        'Order Type',
+        'Quantity',
+        'Price (USD)',
+        'Notional (USD)',
+        'Realized PnL (USD)',
+        'Source',
+        'AI Model',
+        'Reasoning'
+      ].join(',');
+
+      const rows = (portfolio.trades || []).map((tr) =>
+        [
+          escapeCsvCell(tr.id),
+          escapeCsvCell(new Date(tr.timestamp).toISOString()),
+          escapeCsvCell(tr.symbol),
+          escapeCsvCell(tr.unit),
+          escapeCsvCell(tr.side),
+          escapeCsvCell(tr.orderType),
+          escapeCsvCell(tr.quantity),
+          escapeCsvCell(tr.price),
+          escapeCsvCell(tr.notionalUsd),
+          escapeCsvCell(tr.realizedPnlUsd),
+          escapeCsvCell(tr.source),
+          escapeCsvCell(tr.aiModel ?? ''),
+          escapeCsvCell(tr.reasoning ?? '')
+        ].join(',')
+      );
+
+      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+      res.setHeader('Content-Disposition', 'attachment; filename="atlas-paper-trades.csv"');
+      res.send([header, ...rows].join('\n'));
+    } catch (err) {
+      handleRepositoryError(res, err, 'Failed to export paper trades CSV');
+    }
+  });
+
+  app.post('/api/paper/cancel', requireFirebaseAuth, async (req, res) => {
+    try {
+      const uid = req.auth!.uid;
+      const { symbol, marketPrices, reason } = req.body || {};
+      const targetSymbol =
+        typeof symbol === 'string' && symbol.trim() && symbol.trim().toUpperCase() !== 'ALL'
+          ? symbol.trim().toUpperCase().replace('_', '/')
+          : 'ALL';
+      const correlationId = generateCorrelationId();
+      const result = await cancelUserTradesAndPositions({
+        uid,
+        targetSymbol,
+        clientMarketPrices:
+          marketPrices && typeof marketPrices === 'object' ? (marketPrices as Record<string, number>) : {},
+        reasonPrefix: typeof reason === 'string' && reason.trim() ? reason.trim() : 'Cancelled via agent options',
+        actorType: 'WEB',
+        correlationId
+      });
+
+      res.json({
+        success: true,
+        targetSymbol,
+        ...result
+      });
+    } catch (err) {
+      handleRepositoryError(res, err, 'Failed to cancel trades');
     }
   });
 
@@ -1204,6 +1508,10 @@ export function createAgentRunnerApp(deps: AgentRunnerAppDeps): Express {
     }
     if (idempotencyKey.length > 128) {
       res.status(400).json({ error: 'idempotencyKey must be 128 characters or fewer' });
+      return;
+    }
+
+    if (!assertTradingNotHalted(uid, res)) {
       return;
     }
 
@@ -1503,6 +1811,9 @@ export function createAgentRunnerApp(deps: AgentRunnerAppDeps): Express {
   app.post('/api/paper/trade', requireFirebaseAuth, async (req, res) => {
     try {
       const uid = req.auth!.uid;
+      if (!assertTradingNotHalted(uid, res)) {
+        return;
+      }
       const { symbol, side, orderType, quantity, price, source, aiModel, reasoning } = req.body || {};
       const resolvedSymbol = typeof symbol === 'string' && symbol.trim() ? symbol.trim() : 'ETH/USDC';
       const resolvedSide = side === 'SELL' ? 'SELL' : 'BUY';
@@ -1672,9 +1983,13 @@ export function createAgentRunnerApp(deps: AgentRunnerAppDeps): Express {
   app.post('/api/ai/paper-trade', requireFirebaseAuth, async (req, res) => {
     try {
       const uid = req.auth!.uid;
-      const { prompt, activeSymbol, marketPrices, forceExecute, previewOnly } = req.body || {};
-      if (typeof prompt !== 'string' || !prompt.trim()) {
-        return res.status(400).json({ error: 'Prompt instruction is required.' });
+      const { prompt, activeSymbol, marketPrices, forceExecute, previewOnly, options } = req.body || {};
+      const constraints: PaperTradeConstraints | undefined =
+        options && typeof options === 'object' ? (options as PaperTradeConstraints) : undefined;
+      const cleanPrompt = typeof prompt === 'string' ? prompt.trim() : '';
+
+      if (!cleanPrompt && !constraints?.applyOverrides) {
+        return res.status(400).json({ error: 'Prompt instruction or agent option is required.' });
       }
 
       const portfolioBefore = await repos.getOrCreatePaperPortfolio(uid);
@@ -1692,12 +2007,13 @@ export function createAgentRunnerApp(deps: AgentRunnerAppDeps): Express {
           : { 'ETH/USDC': priceFeed.getCurrentPrice() };
 
       const intent = await interpretPaperTradeWithAi({
-        prompt,
+        prompt: cleanPrompt,
         activeSymbol: typeof activeSymbol === 'string' ? activeSymbol : 'ETH/USDC',
         marketPrices: safePrices,
         cashBalanceUsd: portfolioBefore.cashBalanceUsd,
         openPositionsSummary: openSummary,
-        openPositions: portfolioBefore.positions
+        openPositions: portfolioBefore.positions,
+        constraints
       });
 
       if (previewOnly === true) {
@@ -1708,12 +2024,75 @@ export function createAgentRunnerApp(deps: AgentRunnerAppDeps): Express {
         });
       }
 
+      if (!assertTradingNotHalted(uid, res)) {
+        return;
+      }
+
+      // Cancel trade / position / rule via AI prompt OR agent CANCEL option
+      if (intent.action === 'CANCEL' || intent.action === 'CANCEL_ALL') {
+        const correlationId = generateCorrelationId();
+        const targetSym = intent.action === 'CANCEL_ALL' ? 'ALL' : intent.symbol;
+        const cancelResult = await cancelUserTradesAndPositions({
+          uid,
+          targetSymbol: targetSym,
+          clientMarketPrices: safePrices,
+          reasonPrefix: `${intent.modelUsed}: ${intent.reasoning}`,
+          actorType: 'AI_AGENT',
+          correlationId
+        });
+        return res.json({
+          status: 'cancelled',
+          intent,
+          targetSymbol: targetSym,
+          deactivatedCount: cancelResult.deactivatedCount,
+          cancelledOrdersCount: cancelResult.cancelledOrdersCount,
+          closedPositionsCount: cancelResult.closedPositionsCount,
+          rejectedPendingCount: cancelResult.rejectedPendingCount,
+          portfolio: cancelResult.portfolio ?? portfolioBefore
+        });
+      }
+
       const unit = intent.symbol.split('/')[0] || 'ETH';
       const livePrice =
         safePrices[intent.symbol] ||
         safePrices[`${unit}_USDC`] ||
         safePrices[unit] ||
         intent.targetPrice;
+
+      // Enforce user-configured Max Budget USD guardrail from options under the prompt box
+      const execEstimatePrice =
+        intent.orderMode === 'MARKET' || forceExecute === true
+          ? livePrice > 0
+            ? livePrice
+            : intent.targetPrice
+          : intent.targetPrice;
+      const estimatedNotionalUsd = intent.quantity * execEstimatePrice;
+      if (
+        constraints?.maxBudgetUsd &&
+        Number.isFinite(constraints.maxBudgetUsd) &&
+        constraints.maxBudgetUsd > 0 &&
+        estimatedNotionalUsd > constraints.maxBudgetUsd + 1e-6
+      ) {
+        const msg = `Trade blocked by Max Budget option: ${intent.action} ${intent.quantity} ${unit} (~$${estimatedNotionalUsd.toFixed(
+          2
+        )}) exceeds Max Budget $${constraints.maxBudgetUsd.toFixed(2)}.`;
+        await eventListener.pushEventForUser(uid, {
+          tradeId: `CAP-${Date.now().toString().slice(-4)}`,
+          timestamp: Date.now(),
+          status: 'REJECTED',
+          asset: intent.symbol,
+          action: intent.action,
+          amount: intent.quantity,
+          price: execEstimatePrice,
+          reason: msg,
+          mode: 'PAPER'
+        });
+        return res.status(400).json({
+          error: msg,
+          code: 'MAX_BUDGET_EXCEEDED',
+          intent
+        });
+      }
 
       if (intent.orderMode === 'MARKET' || forceExecute === true) {
         const execPrice = livePrice > 0 ? livePrice : intent.targetPrice;
@@ -1989,6 +2368,10 @@ export function createAgentRunnerApp(deps: AgentRunnerAppDeps): Express {
       return;
     }
 
+    if (!assertTradingNotHalted(uid, res)) {
+      return;
+    }
+
     const { actorType, mcpTokenId } = resolveActor(req);
 
     try {
@@ -2244,6 +2627,9 @@ export function createAgentRunnerApp(deps: AgentRunnerAppDeps): Express {
   // Web UI direct order placement (Firebase-only)
   app.post('/api/orderbook/order', requireFirebaseAuth, async (req, res) => {
     const uid = req.auth!.uid;
+    if (!assertTradingNotHalted(uid, res)) {
+      return;
+    }
     let createdOrderId: string | null = null;
     try {
       const { side, type, price, quantity, symbol } = req.body;
@@ -2733,21 +3119,77 @@ export function createAgentRunnerApp(deps: AgentRunnerAppDeps): Express {
     }
   });
 
-  // Emergency Kill Switch (deactivates ALL strategies for user in MongoDB and RuleEngine)
+  // Emergency Kill Switch (toggle ON halts all trading, cancels open orders/strategies/paper positions; toggle OFF resumes)
   app.post('/api/kill-switch', requireFirebaseAuth, async (req, res) => {
     try {
       const uid = req.auth!.uid;
-      const deactivatedStrategies = await repos.deactivateAllStrategiesForUser(uid);
-      ruleEngine.deactivateAllForUser(uid);
-      for (const s of deactivatedStrategies) {
-        eventListener.broadcastToUser(uid, 'CONFIG_UPDATED', s);
+      const body = req.body || {};
+      const correlationId = generateCorrelationId();
+
+      if (body.active === false || body.action === 'RESUME') {
+        haltedUsers.delete(uid);
+        eventListener.broadcastToUser(uid, 'KILL_SWITCH_STATE', { active: false });
+        const resumeEvent = await eventListener.pushEventForUser(uid, {
+          tradeId: `RES-${Date.now().toString().slice(-4)}`,
+          timestamp: Date.now(),
+          status: 'EXECUTED',
+          asset: 'SYSTEM',
+          action: 'BUY',
+          amount: 0,
+          price: 0,
+          reason: 'Kill Switch disengaged. Manual & AI trading resumed.',
+          mode: 'PAPER',
+          correlationId
+        });
+        await tryAppendBestEffortAudit({
+          firebaseUid: uid,
+          correlationId,
+          actorType: 'WEB',
+          mode: 'PAPER',
+          eventType: 'KILL_SWITCH_RESUMED',
+          status: 'RESUMED',
+          outcome: 'RESUMED',
+          tradeId: resumeEvent.tradeId,
+          reason: resumeEvent.reason
+        });
+        return res.json({
+          success: true,
+          active: false,
+          deactivatedCount: 0,
+          cancelledOrdersCount: 0,
+          closedPositionsCount: 0,
+          rejectedPendingCount: 0,
+          event: resumeEvent
+        });
       }
+
+      haltedUsers.add(uid);
+      eventListener.broadcastToUser(uid, 'KILL_SWITCH_STATE', { active: true });
+
+      const clientMarketPrices =
+        body.marketPrices && typeof body.marketPrices === 'object'
+          ? (body.marketPrices as Record<string, number>)
+          : {};
+      const {
+        deactivatedStrategies,
+        deactivatedCount,
+        cancelledOrdersCount,
+        closedPositionsCount,
+        rejectedPendingCount,
+        portfolio: latestPortfolio
+      } = await cancelUserTradesAndPositions({
+        uid,
+        targetSymbol: 'ALL',
+        clientMarketPrices,
+        reasonPrefix: 'Kill Switch toggled',
+        actorType: 'WEB',
+        correlationId
+      });
 
       const vaultStrategies = deactivatedStrategies.filter(
         (s) => s.executionMode === 'VAULT' && Boolean(s.vaultAddress)
       );
       const targetVault = vaultStrategies[0]?.vaultAddress || contractClient.vaultAddress;
-      const correlationId = generateCorrelationId();
 
       if (targetVault) {
         const result = await contractClient.killSwitch(targetVault);
@@ -2760,7 +3202,7 @@ export function createAgentRunnerApp(deps: AgentRunnerAppDeps): Express {
           status: 'KILLED',
           outcome: 'KILLED',
           txHash: result.hash,
-          reason: `Emergency kill-switch halted ${deactivatedStrategies.length} strategy(ies) and AgentVault`,
+          reason: `Emergency kill-switch halted ${deactivatedCount} strategy(ies), closed ${closedPositionsCount} position(s), cancelled ${cancelledOrdersCount} order(s)`,
           verification: {
             verified: true,
             source: 'AgentVault',
@@ -2769,7 +3211,12 @@ export function createAgentRunnerApp(deps: AgentRunnerAppDeps): Express {
         });
         return res.json({
           success: true,
-          deactivatedCount: deactivatedStrategies.length,
+          active: true,
+          deactivatedCount,
+          cancelledOrdersCount,
+          closedPositionsCount,
+          rejectedPendingCount,
+          ...(latestPortfolio ? { portfolio: latestPortfolio } : {}),
           txHash: result.hash
         });
       }
@@ -2782,7 +3229,7 @@ export function createAgentRunnerApp(deps: AgentRunnerAppDeps): Express {
         action: 'BUY',
         amount: 0,
         price: 0,
-        reason: 'Emergency kill-switch executed. All user strategies halted.',
+        reason: `Kill Switch toggled: halted ${deactivatedCount} rule(s), closed ${closedPositionsCount} position(s), cancelled ${cancelledOrdersCount} order(s).`,
         mode: 'PAPER',
         correlationId
       });
@@ -2801,7 +3248,12 @@ export function createAgentRunnerApp(deps: AgentRunnerAppDeps): Express {
 
       res.json({
         success: true,
-        deactivatedCount: deactivatedStrategies.length,
+        active: true,
+        deactivatedCount,
+        cancelledOrdersCount,
+        closedPositionsCount,
+        rejectedPendingCount,
+        ...(latestPortfolio ? { portfolio: latestPortfolio } : {}),
         event: killEvent
       });
     } catch (err) {

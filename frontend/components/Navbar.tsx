@@ -4,7 +4,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { AnimatePresence, motion } from 'framer-motion';
-import { AlertCircle, ArrowRight, CheckCircle2, LogOut, RefreshCw, ShieldCheck, X } from 'lucide-react';
+import { AlertCircle, CheckCircle2, LogOut, RefreshCw, ShieldCheck, X } from 'lucide-react';
 import { AtlasBrandIcon } from './AtlasBrandIcon';
 import { useAuth } from '../context/AuthContext';
 
@@ -49,6 +49,8 @@ export const Navbar: React.FC = () => {
 
   const [isFirebaseModalOpen, setIsFirebaseModalOpen] = useState(false);
   const [redirectOnSignIn, setRedirectOnSignIn] = useState(false);
+  const [pendingRoute, setPendingRoute] = useState<string | null>(null);
+  const [pendingLabel, setPendingLabel] = useState<string | null>(null);
   const prevUserUidRef = useRef<string | null>(null);
 
   useEffect(() => {
@@ -56,12 +58,15 @@ export const Navbar: React.FC = () => {
     const currentUid = user?.uid ?? null;
     prevUserUidRef.current = currentUid;
 
-    if (redirectOnSignIn && !prevUid && currentUid) {
+    if (redirectOnSignIn && currentUid && prevUid !== currentUid) {
       setRedirectOnSignIn(false);
       setIsFirebaseModalOpen(false);
-      router.push('/terminal');
+      const target = pendingRoute || '/terminal';
+      setPendingRoute(null);
+      setPendingLabel(null);
+      router.push(target);
     }
-  }, [user, redirectOnSignIn, router]);
+  }, [user, redirectOnSignIn, pendingRoute, router]);
 
   useEffect(() => {
     if (!isFirebaseModalOpen) return;
@@ -77,30 +82,33 @@ export const Navbar: React.FC = () => {
   useEffect(() => {
     const handleExternalOpen = () => {
       clearErrors();
+      setPendingRoute(null);
+      setPendingLabel(null);
       setIsFirebaseModalOpen(true);
     };
     window.addEventListener('atlas:open-firebase-auth', handleExternalOpen);
     return () => window.removeEventListener('atlas:open-firebase-auth', handleExternalOpen);
   }, [clearErrors]);
 
-  const handleHowItWorksClick = (e: React.MouseEvent<HTMLAnchorElement>) => {
-    if (pathname === '/') {
-      e.preventDefault();
-      const stage = document.getElementById('how-it-works');
-      if (stage) {
-        const stageTop = stage.getBoundingClientRect().top + window.scrollY;
-        const scrollableSpan = Math.max(stage.offsetHeight - window.innerHeight, 0);
-        window.scrollTo({
-          top: stageTop + scrollableSpan * 0.53,
-          behavior: 'smooth'
-        });
-      }
-    }
-  };
-
   const handleOpenFirebasePrompt = () => {
     clearErrors();
+    setPendingRoute(null);
+    setPendingLabel(null);
     setIsFirebaseModalOpen(true);
+  };
+
+  const handleProtectedNavClick = (
+    e: React.MouseEvent<HTMLAnchorElement>,
+    href: string,
+    label: string
+  ) => {
+    if (!user) {
+      e.preventDefault();
+      clearErrors();
+      setPendingRoute(href);
+      setPendingLabel(label);
+      setIsFirebaseModalOpen(true);
+    }
   };
 
   const handleFirebaseGoogleContinue = async () => {
@@ -129,12 +137,13 @@ export const Navbar: React.FC = () => {
             <AtlasBrandIcon sizeClass="w-8 h-8" />
           </Link>
 
-          {/* Navigation Links: Markets · Terminal · How it Works */}
+          {/* Navigation Links: Markets · Terminal · Vault · MCP · How it Works */}
           <div className="flex items-center gap-0.5 sm:gap-1.5 text-[12px] sm:text-[13px] font-medium tracking-[-0.01em] text-stone-600">
             <Link
               href="/markets"
+              onClick={(e) => handleProtectedNavClick(e, '/markets', 'Markets')}
               className={`px-2 sm:px-2.5 py-1.5 rounded-full whitespace-nowrap transition-colors duration-150 ${
-                pathname === '/markets'
+                pathname === '/markets' || pathname?.startsWith('/markets/')
                   ? 'text-stone-950 bg-black/[0.05]'
                   : 'hover:text-stone-950 hover:bg-black/[0.035]'
               }`}
@@ -143,6 +152,7 @@ export const Navbar: React.FC = () => {
             </Link>
             <Link
               href="/terminal"
+              onClick={(e) => handleProtectedNavClick(e, '/terminal', 'Terminal')}
               className={`px-2 sm:px-2.5 py-1.5 rounded-full whitespace-nowrap transition-colors duration-150 ${
                 pathname === '/terminal'
                   ? 'text-stone-950 bg-black/[0.05]'
@@ -152,7 +162,19 @@ export const Navbar: React.FC = () => {
               Terminal
             </Link>
             <Link
+              href="/vault"
+              onClick={(e) => handleProtectedNavClick(e, '/vault', 'Escrow Vault')}
+              className={`hidden sm:inline-flex px-2 sm:px-2.5 py-1.5 rounded-full whitespace-nowrap transition-colors duration-150 ${
+                pathname === '/vault'
+                  ? 'text-stone-950 bg-black/[0.05]'
+                  : 'hover:text-stone-950 hover:bg-black/[0.035]'
+              }`}
+            >
+              Vault
+            </Link>
+            <Link
               href="/mcp"
+              onClick={(e) => handleProtectedNavClick(e, '/mcp', 'MCP Console')}
               className={`px-2 sm:px-2.5 py-1.5 rounded-full whitespace-nowrap transition-colors duration-150 ${
                 pathname === '/mcp'
                   ? 'text-stone-950 bg-black/[0.05]'
@@ -162,9 +184,13 @@ export const Navbar: React.FC = () => {
               MCP
             </Link>
             <Link
-              href="/#how-it-works"
-              onClick={handleHowItWorksClick}
-              className="px-2 sm:px-2.5 py-1.5 rounded-full whitespace-nowrap hover:text-stone-950 hover:bg-black/[0.035] transition-colors duration-150"
+              href="/how-it-works"
+              onClick={(e) => handleProtectedNavClick(e, '/how-it-works', 'How it Works')}
+              className={`px-2 sm:px-2.5 py-1.5 rounded-full whitespace-nowrap transition-colors duration-150 ${
+                pathname === '/how-it-works'
+                  ? 'text-stone-950 bg-black/[0.05]'
+                  : 'hover:text-stone-950 hover:bg-black/[0.035]'
+              }`}
             >
               How it Works
             </Link>
@@ -224,13 +250,19 @@ export const Navbar: React.FC = () => {
                   id="firebase-modal-title"
                   className="text-2xl font-semibold tracking-[-0.03em] text-stone-900"
                 >
-                  {user ? 'Continue to Atlas' : 'Get started with Atlas'}
+                  {user
+                    ? 'Account connected'
+                    : pendingLabel
+                    ? `Sign in to access ${pendingLabel}`
+                    : 'Get started with Atlas'}
                 </h2>
 
                 <p className="text-xs sm:text-sm text-stone-500 leading-relaxed max-w-sm">
                   {user
-                    ? 'Your Firebase session is active. Open your workspace or authenticate with another Google account.'
-                    : 'Sign in with Google via Firebase to access live portfolio analytics, Market Screener, and the Execution Terminal.'}
+                    ? 'Your Firebase session is active. You can now use all navigation options or switch Google accounts.'
+                    : pendingLabel
+                    ? `Sign in with Google via Firebase first to access ${pendingLabel} and all Atlas tools.`
+                    : 'Sign in with Google via Firebase first to unlock Markets, Terminal, Vault, MCP, and How it Works.'}
                 </p>
               </div>
 
@@ -307,18 +339,6 @@ export const Navbar: React.FC = () => {
                         )}
                       </div>
                     </div>
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setIsFirebaseModalOpen(false);
-                        router.push('/terminal');
-                      }}
-                      className="w-full py-3 px-5 rounded-full bg-[#121412] hover:bg-stone-800 text-white text-sm font-medium flex items-center justify-center gap-2 shadow-sm transition"
-                    >
-                      <span>Open Portfolio Terminal</span>
-                      <ArrowRight className="w-4 h-4" />
-                    </button>
 
                     <div className="grid grid-cols-2 gap-2">
                       <button

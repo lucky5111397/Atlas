@@ -289,7 +289,17 @@ export const LandingSections: React.FC = () => {
                   </Link>
                 </li>
                 <li>
-                  <Link href="/#how-it-works" className="hover:text-[#141614] transition">
+                  <Link href="/vault" className="hover:text-[#141614] transition">
+                    Escrow Vault
+                  </Link>
+                </li>
+                <li>
+                  <Link href="/mcp" className="hover:text-[#141614] transition">
+                    MCP Console
+                  </Link>
+                </li>
+                <li>
+                  <Link href="/how-it-works" className="hover:text-[#141614] transition">
                     How it Works
                   </Link>
                 </li>
@@ -321,6 +331,11 @@ export const LandingSections: React.FC = () => {
                     Live Orderbooks
                   </Link>
                 </li>
+                <li>
+                  <Link href="/vault" className="hover:text-[#141614] transition">
+                    Escrow &amp; Ledger
+                  </Link>
+                </li>
               </ul>
             </div>
 
@@ -341,14 +356,14 @@ export const LandingSections: React.FC = () => {
                   </a>
                 </li>
                 <li>
-                  <a
-                    href="https://twitter.com"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="hover:text-[#141614] transition"
-                  >
-                    Twitter / X
-                  </a>
+                  <Link href="/mcp" className="hover:text-[#141614] transition">
+                    MCP Server
+                  </Link>
+                </li>
+                <li>
+                  <Link href="/how-it-works" className="hover:text-[#141614] transition">
+                    Protocol Docs
+                  </Link>
                 </li>
                 <li>
                   <Link href="/login" className="hover:text-[#141614] transition">
@@ -363,9 +378,15 @@ export const LandingSections: React.FC = () => {
           <div className="border-t border-black/[0.06] pt-6 flex flex-col sm:flex-row items-center justify-between gap-3 text-[11px] text-stone-400">
             <span>© 2026 Atlas. All rights reserved.</span>
             <div className="flex items-center gap-5">
-              <span>Privacy Policy</span>
-              <span>Terms of Service</span>
-              <span>Self-Custody Architecture</span>
+              <Link href="/how-it-works#overview" className="hover:text-stone-700 transition">
+                Privacy Policy
+              </Link>
+              <Link href="/how-it-works#execution-modes" className="hover:text-stone-700 transition">
+                Terms of Service
+              </Link>
+              <Link href="/how-it-works#agent-vault" className="hover:text-stone-700 transition">
+                Self-Custody Architecture
+              </Link>
             </div>
           </div>
         </div>

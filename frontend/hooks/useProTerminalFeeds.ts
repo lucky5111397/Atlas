@@ -4,8 +4,22 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { OrderBookEntry } from '../../shared/types/agentConfig';
 import { BACKEND_HTTP_URL } from '../lib/contractAddress';
 import { authFetch } from '../lib/authFetch';
-import { CRYPTO_ASSETS, findCryptoAsset, isBackpackSupportedSymbol } from '../lib/cryptoAssets';
+import {
+  CRYPTO_ASSETS,
+  findCryptoAsset,
+  getBackpackFeedSymbol,
+  isBackpackSupportedSymbol
+} from '../lib/cryptoAssets';
+import {
+  mergeDepthSide,
+  normalizeSnapshotSide,
+  patchLatestCandle,
+  type ChartTf,
+  type LiveCandleBar
+} from '../lib/backpackStreams';
 import { useAuth } from '../context/AuthContext';
+
+export type { ChartTf, LiveCandleBar };
 
 export interface LiveTradePrint {
   id: number | string;
@@ -32,70 +46,6 @@ export interface WatchlistPairQuote {
   bpSymbol: string;
   lastPrice: number;
   priceChangePercent: number;
-}
-
-export interface LiveCandleBar {
-  time: number;
-  open: number;
-  high: number;
-  low: number;
-  close: number;
-  volume: number;
-}
-
-export type ChartTf = '1m' | '5m' | '15m' | '1h' | '4h' | '1d' | '1w';
-
-function mergeDepthSide(
-  current: OrderBookEntry[],
-  deltas: [string, string][],
-  isAsk: boolean
-): OrderBookEntry[] {
-  const map = new Map<number, number>();
-  for (const row of current) {
-    map.set(row.price, row.amount);
-  }
-  for (const [pStr, qStr] of deltas) {
-    const price = parseFloat(pStr);
-    const amount = parseFloat(qStr);
-    if (!Number.isFinite(price)) continue;
-    if (!Number.isFinite(amount) || amount <= 0.0000001) {
-      map.delete(price);
-    } else {
-      map.set(price, amount);
-    }
-  }
-  const merged: OrderBookEntry[] = [];
-  map.forEach((amount, price) => {
-    merged.push({ price, amount, total: price * amount });
-  });
-  merged.sort((a, b) => (isAsk ? a.price - b.price : b.price - a.price));
-  return merged.slice(0, 60);
-}
-
-function normalizeSnapshotSide(arr: [string, string][], isAsk: boolean): OrderBookEntry[] {
-  return arr
-    .map(([p, q]) => {
-      const price = parseFloat(p);
-      const amount = parseFloat(q);
-      return { price, amount, total: price * amount };
-    })
-    .filter((r) => Number.isFinite(r.price) && Number.isFinite(r.amount) && r.amount > 0)
-    .sort((a, b) => (isAsk ? a.price - b.price : b.price - a.price))
-    .slice(0, 60);
-}
-
-function patchLatestCandle(prev: LiveCandleBar[], tradePrice: number, tradeQty: number): LiveCandleBar[] {
-  if (prev.length === 0) return prev;
-  const copy = [...prev];
-  const last = copy[copy.length - 1];
-  copy[copy.length - 1] = {
-    ...last,
-    close: tradePrice,
-    high: Math.max(last.high, tradePrice),
-    low: Math.min(last.low, tradePrice),
-    volume: last.volume + tradeQty
-  };
-  return copy;
 }
 
 export function useProTerminalFeeds(selectedPair: string, timeframe: ChartTf) {
@@ -130,6 +80,112 @@ export function useProTerminalFeeds(selectedPair: string, timeframe: ChartTf) {
   const watchlistQuotesRef = useRef(watchlistQuotes);
   watchlistQuotesRef.current = watchlistQuotes;
   const lastWsDataAtRef = useRef<number>(0);
+  const tradeImpactByPairRef = useRef<Record<string, { shiftPct: number; updatedAt: number }>>({});
+
+  const getActiveImpactShiftPct = useCallback((bpSymbol: string): number => {
+    const entry = tradeImpactByPairRef.current[bpSymbol];
+    if (!entry) return 0;
+    const elapsedMs = Math.max(0, Date.now() - entry.updatedAt);
+    const decayed = entry.shiftPct * Math.exp(-elapsedMs / 180_000);
+    if (Math.abs(decayed) < 1e-6) {
+      delete tradeImpactByPairRef.current[bpSymbol];
+      return 0;
+    }
+    return decayed;
+  }, []);
+
+  const selectedPairRef = useRef(selectedPair);
+  selectedPairRef.current = selectedPair;
+  const lastPriceRef = useRef(lastPrice);
+  lastPriceRef.current = lastPrice;
+
+  const applyTradeImpact = useCallback(
+    (params: {
+      symbol: string;
+      side: 'BUY' | 'SELL';
+      quantity: number;
+      notionalUsd: number;
+      price?: number;
+    }) => {
+      const asset = findCryptoAsset(params.symbol);
+      const bpSymbol = asset.bpSymbol;
+      const notional = Math.max(10, Number(params.notionalUsd) || 0);
+      // Larger manual or AI orders produce stronger directional market & order-book impact
+      const magnitude = Math.min(0.025, Math.max(0.0008, notional / 1_800_000));
+      const signedDelta = params.side === 'BUY' ? magnitude : -magnitude;
+      const currentShift = getActiveImpactShiftPct(bpSymbol);
+      const nextShift = Math.max(-0.08, Math.min(0.08, currentShift + signedDelta));
+      tradeImpactByPairRef.current[bpSymbol] = {
+        shiftPct: nextShift,
+        updatedAt: Date.now()
+      };
+
+      // Update watchlist quote cleanly
+      setWatchlistQuotes((prev) => {
+        const existing = prev[bpSymbol];
+        const base = existing?.lastPrice || asset.defaultPrice;
+        const nextQuotePrice = Math.max(1e-6, base * (1 + signedDelta));
+        return {
+          ...prev,
+          [bpSymbol]: {
+            bpSymbol,
+            lastPrice: nextQuotePrice,
+            priceChangePercent: (existing?.priceChangePercent ?? 0) + signedDelta * 100
+          }
+        };
+      });
+
+      const activeBp = findCryptoAsset(selectedPairRef.current).bpSymbol;
+      if (bpSymbol === activeBp) {
+        const basePrice = params.price && params.price > 0 ? params.price : lastPriceRef.current;
+        const impactedPrice = Math.max(1e-6, basePrice * (1 + signedDelta));
+        setLastPrice(impactedPrice);
+
+        setAsks((prevAsks) =>
+          prevAsks.map((lvl, idx) => {
+            const shiftedPrice = Math.max(1e-6, lvl.price * (1 + signedDelta));
+            const consumed =
+              params.side === 'BUY' && idx === 0
+                ? Math.max(0.01, lvl.amount - Math.min(lvl.amount * 0.65, params.quantity))
+                : lvl.amount;
+            return {
+              price: shiftedPrice,
+              amount: consumed,
+              total: shiftedPrice * consumed
+            };
+          })
+        );
+
+        setBids((prevBids) =>
+          prevBids.map((lvl, idx) => {
+            const shiftedPrice = Math.max(1e-6, lvl.price * (1 + signedDelta));
+            const consumed =
+              params.side === 'SELL' && idx === 0
+                ? Math.max(0.01, lvl.amount - Math.min(lvl.amount * 0.65, params.quantity))
+                : lvl.amount;
+            return {
+              price: shiftedPrice,
+              amount: consumed,
+              total: shiftedPrice * consumed
+            };
+          })
+        );
+
+        setCandles((prev) => patchLatestCandle(prev, impactedPrice, params.quantity));
+        setTrades((prev) => [
+          {
+            id: `impact-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            price: impactedPrice,
+            quantity: params.quantity,
+            side: params.side,
+            timestamp: Date.now()
+          },
+          ...prev.slice(0, 49)
+        ]);
+      }
+    },
+    [getActiveImpactShiftPct]
+  );
 
   // 1. Live multi-pair quotes via authenticated Next server proxy (avoids browser CORS 403 on CloudFront)
   useEffect(() => {
@@ -143,7 +199,16 @@ export function useProTerminalFeeds(selectedPair: string, timeframe: ChartTf) {
         const json = await res.json();
         const rows = json?.tickers as Record<string, WatchlistPairQuote> | undefined;
         if (rows && Object.keys(rows).length > 0 && isMounted) {
-          setWatchlistQuotes((prev) => ({ ...prev, ...rows }));
+          const adjusted: Record<string, WatchlistPairQuote> = {};
+          for (const [bp, row] of Object.entries(rows)) {
+            const shift = getActiveImpactShiftPct(bp);
+            adjusted[bp] = {
+              ...row,
+              lastPrice: shift !== 0 ? row.lastPrice * (1 + shift) : row.lastPrice,
+              priceChangePercent: row.priceChangePercent + shift * 100
+            };
+          }
+          setWatchlistQuotes((prev) => ({ ...prev, ...adjusted }));
         }
       } catch {}
     }
@@ -154,7 +219,7 @@ export function useProTerminalFeeds(selectedPair: string, timeframe: ChartTf) {
       isMounted = false;
       clearInterval(timer);
     };
-  }, [user]);
+  }, [user, getActiveImpactShiftPct]);
 
   // 2. Active Pair Depth + Trades REST + WebSocket streams
   useEffect(() => {
@@ -164,7 +229,8 @@ export function useProTerminalFeeds(selectedPair: string, timeframe: ChartTf) {
     let backupTimeout: NodeJS.Timeout | null = null;
 
     const currentAsset = findCryptoAsset(selectedPair);
-    const nativeBp = isBackpackSupportedSymbol(currentAsset.bpSymbol);
+    const feedSymbol = getBackpackFeedSymbol(currentAsset);
+    const nativeBp = isBackpackSupportedSymbol(feedSymbol);
     lastWsDataAtRef.current = 0;
 
     // Immediately reset stale depth/trades and seed price from current watchlist quote
@@ -268,9 +334,11 @@ export function useProTerminalFeeds(selectedPair: string, timeframe: ChartTf) {
             }
 
             if (d.e === 'trade') {
-              const p = parseFloat(d.p);
+              const rawP = parseFloat(d.p);
               const q = parseFloat(d.q);
-              if (Number.isFinite(p) && Number.isFinite(q)) {
+              if (Number.isFinite(rawP) && Number.isFinite(q)) {
+                const shift = getActiveImpactShiftPct(currentAsset.bpSymbol);
+                const p = shift !== 0 ? rawP * (1 + shift) : rawP;
                 lastWsDataAtRef.current = Date.now();
                 const trade: LiveTradePrint = {
                   id: d.t || `${Date.now()}-${Math.random()}`,
@@ -305,7 +373,7 @@ export function useProTerminalFeeds(selectedPair: string, timeframe: ChartTf) {
           wsBackpack?.send(
             JSON.stringify({
               method: 'SUBSCRIBE',
-              params: [`depth.${selectedPair}`, `trade.${selectedPair}`]
+              params: [`depth.${feedSymbol}`, `trade.${feedSymbol}`]
             })
           );
         };
@@ -313,7 +381,7 @@ export function useProTerminalFeeds(selectedPair: string, timeframe: ChartTf) {
           if (!isMounted) return;
           try {
             const msg = JSON.parse(event.data);
-            if (msg.stream === `depth.${selectedPair}` && msg.data) {
+            if (msg.stream === `depth.${feedSymbol}` && msg.data) {
               const asksDelta = msg.data.a || [];
               const bidsDelta = msg.data.b || [];
               lastWsDataAtRef.current = Date.now();
@@ -328,11 +396,13 @@ export function useProTerminalFeeds(selectedPair: string, timeframe: ChartTf) {
               setWsTicks((c) => c + 1);
             }
 
-            if (msg.stream === `trade.${selectedPair}` && msg.data) {
+            if (msg.stream === `trade.${feedSymbol}` && msg.data) {
               const t = msg.data;
-              const tradePrice = parseFloat(t.p || t.price);
+              const rawPrice = parseFloat(t.p || t.price);
               const tradeQty = parseFloat(t.q || t.quantity);
-              if (Number.isFinite(tradePrice) && Number.isFinite(tradeQty)) {
+              if (Number.isFinite(rawPrice) && Number.isFinite(tradeQty)) {
+                const shift = getActiveImpactShiftPct(currentAsset.bpSymbol);
+                const tradePrice = shift !== 0 ? rawPrice * (1 + shift) : rawPrice;
                 lastWsDataAtRef.current = Date.now();
                 const trade: LiveTradePrint = {
                   id: t.t || t.id || `${Date.now()}-${Math.random()}`,
@@ -470,6 +540,7 @@ export function useProTerminalFeeds(selectedPair: string, timeframe: ChartTf) {
     openOrders,
     cancellingOrderId,
     refreshOpenOrders: fetchOpenOrders,
-    cancelOrder
+    cancelOrder,
+    applyTradeImpact
   };
 }

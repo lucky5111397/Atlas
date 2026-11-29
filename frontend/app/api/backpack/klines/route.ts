@@ -1,5 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { findCryptoAsset, isBackpackSupportedSymbol } from '@/lib/cryptoAssets';
+import {
+  findCryptoAsset,
+  getBackpackFeedSymbol,
+  isBackpackSupportedSymbol
+} from '@/lib/cryptoAssets';
 import { requireServerFirebaseAuth } from '@/lib/verifyServerAuth';
 
 export interface NormalizedKlineBar {
@@ -67,16 +71,17 @@ export async function GET(req: NextRequest) {
   const interval = VALID_INTERVALS.has(rawInterval) ? rawInterval : '1d';
   const cleanSymbol = rawSymbol.replace('BINANCE:', '').replace('USDT', '_USDC').toUpperCase();
   const asset = findCryptoAsset(cleanSymbol);
+  const feedSymbol = getBackpackFeedSymbol(asset);
 
   const now = Math.floor(Date.now() / 1000);
   const span = INTERVAL_SPAN_SECONDS[interval] || 86400 * 180;
   const startTime = now - span;
 
-  // 1. Backpack API klines for native markets
-  if (isBackpackSupportedSymbol(asset.bpSymbol)) {
+  // 1. Backpack API klines for native spot & perp markets
+  if (isBackpackSupportedSymbol(feedSymbol)) {
     try {
       const bpRes = await fetch(
-        `https://api.backpack.exchange/api/v1/klines?symbol=${asset.bpSymbol}&interval=${interval}&startTime=${startTime}&endTime=${now}`,
+        `https://api.backpack.exchange/api/v1/klines?symbol=${feedSymbol}&interval=${interval}&startTime=${startTime}&endTime=${now}`,
         {
           headers: { 'User-Agent': 'Atlas-Client/1.0' },
           cache: 'no-store'
@@ -96,14 +101,14 @@ export async function GET(req: NextRequest) {
             }))
           );
           if (candles.length > 0) {
-            return NextResponse.json({ candles, source: 'backpack' });
+            return NextResponse.json({ candles, source: 'backpack', feedSymbol });
           }
         }
       }
     } catch {}
   }
 
-  // 2. Binance Spot klines fallback (supports all assets including ARB/OP/AVAX/HBAR)
+  // 2. Binance Spot klines fallback
   try {
     const binRes = await fetch(
       `https://api.binance.com/api/v3/klines?symbol=${asset.id}USDT&interval=${interval}&limit=180`,
@@ -126,11 +131,11 @@ export async function GET(req: NextRequest) {
           }))
         );
         if (candles.length > 0) {
-          return NextResponse.json({ candles, source: 'binance' });
+          return NextResponse.json({ candles, source: 'binance', feedSymbol });
         }
       }
     }
   } catch {}
 
-  return NextResponse.json({ candles: [], source: 'none' });
+  return NextResponse.json({ candles: [], source: 'none', feedSymbol });
 }

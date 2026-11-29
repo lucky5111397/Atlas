@@ -4,7 +4,11 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Bot, Sparkles, Zap } from 'lucide-react';
 import type { AgentConfig, TriggerType } from '../../../shared/types/agentConfig';
 import type { WatchlistPairQuote } from '../../hooks/useProTerminalFeeds';
-import type { AiPaperTradeResult, PaperPortfolioState } from '../../hooks/usePaperPortfolio';
+import type {
+  AiAgentOptions,
+  AiPaperTradeResult,
+  PaperPortfolioState
+} from '../../hooks/usePaperPortfolio';
 import { BACKEND_HTTP_URL } from '../../lib/contractAddress';
 import { authFetch } from '../../lib/authFetch';
 import {
@@ -28,6 +32,7 @@ interface ProTradeDockProps {
   watchlistQuotes: Record<string, WatchlistPairQuote>;
   paperPortfolio: PaperPortfolioState;
   isPaperBusy: boolean;
+  killSwitchActive?: boolean;
   onExecutePaperTrade: (params: {
     symbol: string;
     side: 'BUY' | 'SELL';
@@ -44,6 +49,12 @@ interface ProTradeDockProps {
     marketPrices: Record<string, number>;
     forceExecute?: boolean;
     previewOnly?: boolean;
+    options?: AiAgentOptions;
+  }) => Promise<AiPaperTradeResult>;
+  onCancelPaperTrades: (params: {
+    symbol: string | 'ALL';
+    marketPrices?: Record<string, number>;
+    reason?: string;
   }) => Promise<AiPaperTradeResult>;
   agentConfig: AgentConfig | null;
   onSelectAsset: (asset: CryptoAsset) => void;
@@ -63,8 +74,10 @@ export const ProTradeDock: React.FC<ProTradeDockProps> = ({
   watchlistQuotes,
   paperPortfolio,
   isPaperBusy,
+  killSwitchActive = false,
   onExecutePaperTrade,
   onRunAiPaperAgent,
+  onCancelPaperTrades,
   agentConfig,
   onSelectAsset,
   onOpenRulesModal,
@@ -89,10 +102,14 @@ export const ProTradeDock: React.FC<ProTradeDockProps> = ({
   // AI Strategy & Gemma Agent state
   const [agentPrompt, setAgentPrompt] = useState('');
   const [isPromptDirty, setIsPromptDirty] = useState(false);
+  const [agentActionMode, setAgentActionMode] = useState<'BUY' | 'SELL' | 'CANCEL'>('BUY');
+  const [agentCondMode, setAgentCondMode] = useState<'MARKET' | 'PRICE_BELOW' | 'PRICE_ABOVE'>('MARKET');
+  const [maxBudgetUsd, setMaxBudgetUsd] = useState<number>(100000);
   const [isSavingStrategy, setIsSavingStrategy] = useState(false);
   const [agentStatusNote, setAgentStatusNote] = useState<string | null>(null);
   const [agentModelBadge, setAgentModelBadge] = useState<string>('Gemma-4-31B-IT');
   const strategyEditedRef = useRef(false);
+  const optionsModifiedRef = useRef(false);
 
   const activeTerminalAsset = useMemo(
     () => findCryptoAsset(selectedBpSymbol),
@@ -183,6 +200,10 @@ export const ProTradeDock: React.FC<ProTradeDockProps> = ({
     livePriceMap[strategyAsset.bpSymbol] || strategyAsset.defaultPrice;
 
   const handleSideSubmit = async (side: 'BUY' | 'SELL') => {
+    if (killSwitchActive) {
+      onToast('Kill Switch is ON — toggle Kill Switch off to resume trading', 'error');
+      return;
+    }
     const qty = parseFloat(side === 'BUY' ? buyQty : sellQty);
     const price = side === 'BUY' ? effectiveBuyPrice : effectiveSellPrice;
     if (isNaN(qty) || qty <= 0) {
@@ -228,14 +249,48 @@ export const ProTradeDock: React.FC<ProTradeDockProps> = ({
 
     setIsPromptDirty(true);
     strategyEditedRef.current = true;
+    optionsModifiedRef.current = false;
+
+    const lower = trimmed.toLowerCase();
+    const isCancelText =
+      /\b(cancel|abort|halt|stop|revoke|hatao|roko)\b/i.test(lower) ||
+      (/\b(close|exit|flatten)\b/i.test(lower) && !/\b(buy|long)\b/i.test(lower));
+
     const parsed = parseNaturalLanguageStrategy(
       trimmed,
       strategyAsset || activeTerminalAsset,
       livePriceMap,
       strategyDraft
     );
+
+    if (isCancelText) {
+      setAgentActionMode('CANCEL');
+      setStrategyDraft(parsed.config);
+      setAgentStatusNote(
+        /\ball\b/i.test(lower)
+          ? 'Ready: Cancel ALL active AI & manual trades'
+          : `Ready: Cancel ${parsed.asset.unit}/USDC trades & rules`
+      );
+      if (parsed.explicitTokenFound && parsed.asset.bpSymbol !== selectedBpSymbol) {
+        onSelectAsset(parsed.asset);
+      }
+      return;
+    }
+
+    const immediateKeyword = /\b(market|now|immediately)\b/i.test(lower);
+    const parsedMode: 'MARKET' | 'PRICE_BELOW' | 'PRICE_ABOVE' =
+      parsed.explicitPriceFound && !immediateKeyword ? parsed.config.trigger.type : 'MARKET';
+
+    setAgentActionMode(parsed.config.action);
+    setAgentCondMode(parsedMode);
     setStrategyDraft(parsed.config);
-    setAgentStatusNote(`Preview: ${parsed.summary}`);
+    setAgentStatusNote(
+      `Preview: ${parsed.config.action} ${parsed.config.tradeAmount} ${parsed.asset.unit} (${
+        parsedMode === 'MARKET'
+          ? 'Market'
+          : `${parsedMode === 'PRICE_BELOW' ? '<=' : '>='} $${parsed.config.trigger.targetPrice}`
+      })`
+    );
   };
 
   const applyAiIntentToDock = (intent: NonNullable<AiPaperTradeResult['intent']>, active: boolean) => {
@@ -243,17 +298,28 @@ export const ProTradeDock: React.FC<ProTradeDockProps> = ({
     setAgentModelBadge(intent.modelUsed || 'Gemma-4-31B-IT');
     setAgentStatusNote(intent.reasoning);
     strategyEditedRef.current = true;
+    optionsModifiedRef.current = false;
+
+    if (intent.action === 'CANCEL' || intent.action === 'CANCEL_ALL') {
+      setAgentActionMode('CANCEL');
+    } else {
+      setAgentActionMode(intent.action);
+    }
+    setAgentCondMode(intent.orderMode === 'MARKET' ? 'MARKET' : intent.triggerType);
 
     setStrategyDraft((prev) => ({
       ...prev,
-      name: `${matchedAsset.unit} AI ${intent.action} @ $${intent.targetPrice}`,
+      name:
+        intent.action === 'CANCEL' || intent.action === 'CANCEL_ALL'
+          ? `Cancel ${matchedAsset.unit}`
+          : `${matchedAsset.unit} AI ${intent.action} @ $${intent.targetPrice}`,
       assetPair: intent.symbol,
-      action: intent.action,
-      tradeAmount: intent.quantity,
+      action: intent.action === 'SELL' ? 'SELL' : 'BUY',
+      tradeAmount: intent.quantity > 0 ? intent.quantity : prev.tradeAmount,
       trigger: {
         asset: intent.symbol,
         type: intent.triggerType,
-        targetPrice: intent.targetPrice
+        targetPrice: intent.targetPrice > 0 ? intent.targetPrice : prev.trigger.targetPrice
       },
       active
     }));
@@ -265,33 +331,111 @@ export const ProTradeDock: React.FC<ProTradeDockProps> = ({
     return matchedAsset;
   };
 
-  const handleExecuteAiAgent = async (customText?: string, forceExecute?: boolean) => {
+  const handleCancelTrades = async (target: string | 'ALL') => {
+    if (killSwitchActive) {
+      onToast('Kill Switch is ON — trades already halted', 'error');
+      return;
+    }
+    const res = await onCancelPaperTrades({
+      symbol: target,
+      marketPrices: livePriceMap,
+      reason:
+        target === 'ALL'
+          ? 'Cancelled all active trades via AI Strategy options'
+          : `Cancelled ${target} trades via AI Strategy options`
+    });
+    if (res.status === 'error') {
+      onToast(res.error || 'Failed to cancel trades', 'error');
+      return;
+    }
+    setIsPromptDirty(false);
+    optionsModifiedRef.current = false;
+    onOrderSuccess();
+    onStrategySaved();
+    setAgentStatusNote(
+      `Cancelled ${res.targetSymbol || target}: ${res.closedPositionsCount ?? 0} pos, ${
+        res.cancelledOrdersCount ?? 0
+      } ord, ${res.deactivatedCount ?? 0} rule(s)`
+    );
+    onToast(
+      `Cancelled ${res.targetSymbol || target}: closed ${res.closedPositionsCount ?? 0} position(s), cancelled ${
+        res.cancelledOrdersCount ?? 0
+      } order(s), disarmed ${res.deactivatedCount ?? 0} rule(s)`,
+      'warn'
+    );
+  };
+
+  const buildCurrentAgentOptions = (forceApplyOverrides: boolean): AiAgentOptions => ({
+    action: agentActionMode,
+    symbol: `${strategyAsset.unit}/USDC`,
+    orderMode: agentCondMode === 'MARKET' ? 'MARKET' : 'LIMIT',
+    triggerType: agentCondMode === 'PRICE_ABOVE' ? 'PRICE_ABOVE' : 'PRICE_BELOW',
+    targetPrice: strategyDraft.trigger.targetPrice,
+    quantity: Number(strategyDraft.tradeAmount),
+    maxBudgetUsd: maxBudgetUsd > 0 ? maxBudgetUsd : undefined,
+    applyOverrides: forceApplyOverrides
+  });
+
+  const handleExecuteAiAgent = async (
+    customText?: string,
+    forceExecute?: boolean,
+    forceOverrides?: boolean
+  ) => {
+    if (killSwitchActive) {
+      onToast('Kill Switch is ON — toggle Kill Switch off to resume AI trading', 'error');
+      return;
+    }
     const promptText = (customText ?? agentPrompt).trim();
-    if (!promptText) {
-      onToast('Specify an instruction like "Buy 10 SOL" or "Buy SOL at $71"', 'warn');
+    const shouldApplyOverrides = forceOverrides ?? optionsModifiedRef.current;
+
+    if (!promptText && !shouldApplyOverrides && agentActionMode !== 'CANCEL') {
+      onToast('Instruct the agent or configure an order in the options below', 'warn');
       return;
     }
 
-    const isConditionalRule = /\b(if|when|drops?|rises?|breaks?|below|above|limit|trigger|arm|alert)\b/i.test(
-      promptText
-    );
-    const resolvedForceExecute = forceExecute ?? !isConditionalRule;
+    const isConditionalRule =
+      promptText.length > 0 &&
+      /\b(if|when|drops?|rises?|breaks?|below|above|limit|trigger|arm|alert)\b/i.test(promptText);
+    const resolvedForceExecute =
+      forceExecute ?? (shouldApplyOverrides ? agentCondMode === 'MARKET' : !isConditionalRule);
+
+    const agentOptions = buildCurrentAgentOptions(shouldApplyOverrides || !promptText);
+    if (customText) {
+      // Quick AI chips shouldn't be overwritten by stale previous manual edits
+      agentOptions.applyOverrides = false;
+    }
 
     const result = await onRunAiPaperAgent({
       prompt: promptText,
-      activeSymbol: `${activeTerminalAsset.unit}/USDC`,
+      activeSymbol: `${strategyAsset.unit || activeTerminalAsset.unit}/USDC`,
       marketPrices: livePriceMap,
-      forceExecute: resolvedForceExecute
+      forceExecute: resolvedForceExecute,
+      options: agentOptions
     });
 
     if (result.status === 'error' || !result.intent) {
       onToast(result.error || 'AI trade execution failed', 'error');
+      if (result.error) setAgentStatusNote(result.error);
       return;
     }
 
     const { intent } = result;
     const matchedAsset = applyAiIntentToDock(intent, result.status === 'rule_armed');
     setIsPromptDirty(false);
+
+    if (result.status === 'cancelled') {
+      onOrderSuccess();
+      onStrategySaved();
+      onToast(
+        `AI Cancelled ${result.targetSymbol || intent.symbol}: closed ${
+          result.closedPositionsCount ?? 0
+        } position(s), cancelled ${result.cancelledOrdersCount ?? 0} order(s), disarmed ${
+          result.deactivatedCount ?? 0
+        } rule(s)`,
+        'warn'
+      );
+      return;
+    }
 
     if (result.status === 'executed' && result.trade) {
       onOrderSuccess();
@@ -324,7 +468,8 @@ export const ProTradeDock: React.FC<ProTradeDockProps> = ({
       prompt: promptText,
       activeSymbol: `${activeTerminalAsset.unit}/USDC`,
       marketPrices: livePriceMap,
-      previewOnly: true
+      previewOnly: true,
+      options: { maxBudgetUsd: maxBudgetUsd > 0 ? maxBudgetUsd : undefined }
     });
 
     if (result.status === 'error' || !result.intent) {
@@ -356,15 +501,31 @@ export const ProTradeDock: React.FC<ProTradeDockProps> = ({
   };
 
   const handleExecuteFormNow = async () => {
-    // If the user typed or modified a natural language command, parse it via AI and execute that exact order.
-    if (isPromptDirty && agentPrompt.trim()) {
-      await handleExecuteAiAgent(agentPrompt, true);
+    if (killSwitchActive) {
+      onToast('Kill Switch is ON — toggle Kill Switch off to execute trades', 'error');
+      return;
+    }
+    if (agentActionMode === 'CANCEL') {
+      await handleCancelTrades(`${strategyAsset.unit}/USDC`);
+      return;
+    }
+    // If prompt is dirty OR user edited options directly OR wants Max Budget validated by the AI agent:
+    if (isPromptDirty || optionsModifiedRef.current || !agentPrompt.trim()) {
+      await handleExecuteAiAgent(agentPrompt, true, optionsModifiedRef.current || !agentPrompt.trim());
       return;
     }
 
     const qty = Number(strategyDraft.tradeAmount);
     if (!qty || qty <= 0) {
       onToast(`Enter a valid ${strategyAsset.unit} order size`, 'error');
+      return;
+    }
+    const estCost = qty * strategyLivePrice;
+    if (maxBudgetUsd > 0 && estCost > maxBudgetUsd + 1e-6) {
+      onToast(
+        `Order blocked by Max Budget option: $${estCost.toFixed(2)} exceeds $${maxBudgetUsd.toFixed(2)}`,
+        'error'
+      );
       return;
     }
     const res = await onExecutePaperTrade({
@@ -385,7 +546,7 @@ export const ProTradeDock: React.FC<ProTradeDockProps> = ({
         `Paper ${strategyDraft.action}: ${qty} ${strategyAsset.unit} @ $${formatAssetPrice(
           strategyLivePrice,
           true
-        )} ($${(qty * strategyLivePrice).toFixed(2)})`,
+        )} ($${estCost.toFixed(2)})`,
         'success'
       );
     } else {
@@ -394,6 +555,14 @@ export const ProTradeDock: React.FC<ProTradeDockProps> = ({
   };
 
   const persistAutoRule = async (active: boolean) => {
+    if (active && killSwitchActive) {
+      onToast('Kill Switch is ON — toggle Kill Switch off before arming rules', 'error');
+      return;
+    }
+    if (active && agentActionMode === 'CANCEL') {
+      await handleCancelTrades(`${strategyAsset.unit}/USDC`);
+      return;
+    }
     if (!strategyDraft.trigger.targetPrice || strategyDraft.trigger.targetPrice <= 0) {
       onToast('Enter a valid target trigger price', 'error');
       return;
@@ -402,13 +571,27 @@ export const ProTradeDock: React.FC<ProTradeDockProps> = ({
       onToast('Enter a valid trade amount', 'error');
       return;
     }
+    if (active && maxBudgetUsd > 0 && strategyDraft.tradeAmount * strategyDraft.trigger.targetPrice > maxBudgetUsd + 1e-6) {
+      onToast(
+        `Cannot arm rule: est. cost $${(
+          strategyDraft.tradeAmount * strategyDraft.trigger.targetPrice
+        ).toFixed(2)} exceeds Max Budget $${maxBudgetUsd.toFixed(2)}`,
+        'error'
+      );
+      return;
+    }
 
     setIsSavingStrategy(true);
     const pair = `${strategyAsset.unit}/USDC`;
     const payload: AgentConfig = {
       ...strategyDraft,
+      action: agentActionMode === 'SELL' ? 'SELL' : 'BUY',
       assetPair: pair,
-      trigger: { ...strategyDraft.trigger, asset: pair },
+      trigger: {
+        ...strategyDraft.trigger,
+        asset: pair,
+        type: agentCondMode === 'PRICE_ABOVE' ? 'PRICE_ABOVE' : 'PRICE_BELOW'
+      },
       active
     };
 
@@ -475,6 +658,11 @@ export const ProTradeDock: React.FC<ProTradeDockProps> = ({
         </div>
 
         <div className="hidden md:flex items-center gap-2 text-[10.5px] font-mono text-[#707A8A] tabular-nums">
+          {killSwitchActive && (
+            <span className="px-1.5 py-0.5 rounded bg-[#FDECEF] text-[#F6465D] font-bold">
+              KILL SWITCH LOCKED
+            </span>
+          )}
           <span className="px-1.5 py-0.5 rounded bg-[#E6F9F1] text-[#03A66D] font-medium">
             {agentModelBadge}
           </span>
@@ -486,6 +674,12 @@ export const ProTradeDock: React.FC<ProTradeDockProps> = ({
           </span>
         </div>
       </div>
+
+      {killSwitchActive && (
+        <div className="px-3.5 py-1 bg-[#FDECEF] border-b border-rose-200 text-[#F6465D] font-mono text-[10.5px] font-semibold flex items-center justify-between shrink-0">
+          <span>EMERGENCY KILL SWITCH ACTIVE • All AI &amp; manual spot positions cancelled; new orders halted.</span>
+        </div>
+      )}
 
       {dockMode === 'manual' ? (
         <>
@@ -622,11 +816,11 @@ export const ProTradeDock: React.FC<ProTradeDockProps> = ({
 
               <button
                 type="button"
-                disabled={isPaperBusy}
+                disabled={isPaperBusy || killSwitchActive}
                 onClick={() => void handleSideSubmit('BUY')}
                 className="w-full h-[34px] bg-[#0ECB81] hover:bg-[#0BB574] text-white font-semibold text-[12.5px] rounded-[6px] transition-colors disabled:opacity-50"
               >
-                {isPaperBusy ? 'Executing...' : `Buy ${assetUnit} (Paper)`}
+                {killSwitchActive ? 'Halted (Kill Switch)' : isPaperBusy ? 'Executing...' : `Buy ${assetUnit} (Paper)`}
               </button>
             </div>
 
@@ -715,11 +909,11 @@ export const ProTradeDock: React.FC<ProTradeDockProps> = ({
 
               <button
                 type="button"
-                disabled={isPaperBusy}
+                disabled={isPaperBusy || killSwitchActive}
                 onClick={() => void handleSideSubmit('SELL')}
                 className="w-full h-[34px] bg-[#F6465D] hover:bg-[#E03B52] text-white font-semibold text-[12.5px] rounded-[6px] transition-colors disabled:opacity-50"
               >
-                {isPaperBusy ? 'Executing...' : `Sell ${assetUnit} (Paper)`}
+                {killSwitchActive ? 'Halted (Kill Switch)' : isPaperBusy ? 'Executing...' : `Sell ${assetUnit} (Paper)`}
               </button>
             </div>
           </div>
@@ -756,7 +950,7 @@ export const ProTradeDock: React.FC<ProTradeDockProps> = ({
               </button>
               <button
                 type="submit"
-                disabled={isPaperBusy}
+                disabled={isPaperBusy || killSwitchActive}
                 className="h-[32px] px-3 rounded-[6px] bg-[#1E2329] hover:bg-black text-white text-[11px] font-semibold inline-flex items-center gap-1 shrink-0 disabled:opacity-50"
               >
                 <Zap className="w-3 h-3 text-[#F0B90B]" />
@@ -776,12 +970,12 @@ export const ProTradeDock: React.FC<ProTradeDockProps> = ({
                   <button
                     key={sample}
                     type="button"
-                    disabled={isPaperBusy}
+                    disabled={isPaperBusy || killSwitchActive}
                     onClick={() => {
                       handlePromptChange(sample);
                       void handleExecuteAiAgent(sample, true);
                     }}
-                    className="px-2 py-0.5 rounded bg-[#F5F5F5] hover:bg-[#EAECEF] text-[#1E2329] font-mono transition"
+                    className="px-2 py-0.5 rounded bg-[#F5F5F5] hover:bg-[#EAECEF] text-[#1E2329] font-mono transition disabled:opacity-50"
                   >
                     {sample}
                   </button>
@@ -795,18 +989,20 @@ export const ProTradeDock: React.FC<ProTradeDockProps> = ({
             </div>
           </div>
 
-          {/* 2. Strategy Controls: Buy/Sell + Token + Condition + Target Price */}
+          {/* 2. Strategy Controls: Action (BUY/SELL/CANCEL) + Token + Condition + Target Price */}
           <div className="grid grid-cols-2 sm:grid-cols-12 gap-2 items-center">
-            <div className="col-span-1 sm:col-span-3 flex bg-[#F5F5F5] p-0.5 rounded-[6px] h-[32px]">
+            <div className="col-span-1 sm:col-span-4 flex bg-[#F5F5F5] p-0.5 rounded-[6px] h-[32px]">
               <button
                 type="button"
                 onClick={() => {
                   strategyEditedRef.current = true;
+                  optionsModifiedRef.current = true;
                   setIsPromptDirty(false);
+                  setAgentActionMode('BUY');
                   setStrategyDraft((prev) => ({ ...prev, action: 'BUY' }));
                 }}
-                className={`flex-1 rounded-[5px] text-[11px] font-semibold transition ${
-                  strategyDraft.action === 'BUY'
+                className={`flex-1 rounded-[5px] text-[10.5px] font-semibold transition ${
+                  agentActionMode === 'BUY'
                     ? 'bg-[#0ECB81] text-white shadow-sm'
                     : 'text-[#707A8A] hover:text-[#1E2329]'
                 }`}
@@ -817,20 +1013,39 @@ export const ProTradeDock: React.FC<ProTradeDockProps> = ({
                 type="button"
                 onClick={() => {
                   strategyEditedRef.current = true;
+                  optionsModifiedRef.current = true;
                   setIsPromptDirty(false);
+                  setAgentActionMode('SELL');
                   setStrategyDraft((prev) => ({ ...prev, action: 'SELL' }));
                 }}
-                className={`flex-1 rounded-[5px] text-[11px] font-semibold transition ${
-                  strategyDraft.action === 'SELL'
+                className={`flex-1 rounded-[5px] text-[10.5px] font-semibold transition ${
+                  agentActionMode === 'SELL'
                     ? 'bg-[#F6465D] text-white shadow-sm'
                     : 'text-[#707A8A] hover:text-[#1E2329]'
                 }`}
               >
                 SELL
               </button>
+              <button
+                type="button"
+                onClick={() => {
+                  strategyEditedRef.current = true;
+                  optionsModifiedRef.current = true;
+                  setIsPromptDirty(false);
+                  setAgentActionMode('CANCEL');
+                  setAgentStatusNote(`Ready: Cancel ${strategyAsset.unit}/USDC trades & rules`);
+                }}
+                className={`flex-1 rounded-[5px] text-[10.5px] font-semibold transition ${
+                  agentActionMode === 'CANCEL'
+                    ? 'bg-[#1E2329] text-white shadow-sm'
+                    : 'text-[#707A8A] hover:text-[#1E2329]'
+                }`}
+              >
+                CANCEL
+              </button>
             </div>
 
-            <div className="col-span-1 sm:col-span-3 flex items-center bg-[#F5F5F5] rounded-[6px] px-2 h-[32px]">
+            <div className="col-span-1 sm:col-span-2 flex items-center bg-[#F5F5F5] rounded-[6px] px-1.5 h-[32px]">
               <select
                 aria-label="Strategy token pair"
                 value={strategyAsset.bpSymbol}
@@ -839,6 +1054,7 @@ export const ProTradeDock: React.FC<ProTradeDockProps> = ({
                   const pair = `${chosen.unit}/USDC`;
                   const refPrice = livePriceMap[chosen.bpSymbol] || chosen.defaultPrice;
                   strategyEditedRef.current = true;
+                  optionsModifiedRef.current = true;
                   setIsPromptDirty(false);
                   setStrategyDraft((prev) => ({
                     ...prev,
@@ -852,7 +1068,7 @@ export const ProTradeDock: React.FC<ProTradeDockProps> = ({
                   }));
                   onSelectAsset(chosen);
                 }}
-                className="w-full bg-transparent text-[11.5px] font-semibold text-[#1E2329] focus:outline-none cursor-pointer"
+                className="w-full bg-transparent text-[11px] font-semibold text-[#1E2329] focus:outline-none cursor-pointer"
               >
                 {CRYPTO_ASSETS.map((a) => (
                   <option key={a.bpSymbol} value={a.bpSymbol}>
@@ -865,18 +1081,24 @@ export const ProTradeDock: React.FC<ProTradeDockProps> = ({
             <div className="col-span-1 sm:col-span-3 flex items-center bg-[#F5F5F5] rounded-[6px] px-2 h-[32px]">
               <select
                 aria-label="Trigger condition"
-                value={strategyDraft.trigger.type}
+                value={agentCondMode}
+                disabled={agentActionMode === 'CANCEL'}
                 onChange={(e) => {
                   strategyEditedRef.current = true;
+                  optionsModifiedRef.current = true;
                   setIsPromptDirty(false);
-                  const nextType = e.target.value as TriggerType;
-                  setStrategyDraft((prev) => ({
-                    ...prev,
-                    trigger: { ...prev.trigger, type: nextType }
-                  }));
+                  const mode = e.target.value as 'MARKET' | 'PRICE_BELOW' | 'PRICE_ABOVE';
+                  setAgentCondMode(mode);
+                  if (mode !== 'MARKET') {
+                    setStrategyDraft((prev) => ({
+                      ...prev,
+                      trigger: { ...prev.trigger, type: mode }
+                    }));
+                  }
                 }}
-                className="w-full bg-transparent text-[11px] font-medium text-[#1E2329] focus:outline-none cursor-pointer"
+                className="w-full bg-transparent text-[11px] font-medium text-[#1E2329] focus:outline-none cursor-pointer disabled:opacity-50"
               >
+                <option value="MARKET">Market (Execute Now)</option>
                 <option value="PRICE_BELOW">Price &lt;= (Drops to)</option>
                 <option value="PRICE_ABOVE">Price &gt;= (Rises to)</option>
               </select>
@@ -888,9 +1110,15 @@ export const ProTradeDock: React.FC<ProTradeDockProps> = ({
                 type="number"
                 step="any"
                 aria-label="Target trigger price"
-                value={strategyDraft.trigger.targetPrice || ''}
+                disabled={agentActionMode === 'CANCEL' || agentCondMode === 'MARKET'}
+                value={
+                  agentCondMode === 'MARKET'
+                    ? Number(strategyLivePrice.toFixed(strategyLivePrice >= 1 ? 2 : 4))
+                    : strategyDraft.trigger.targetPrice || ''
+                }
                 onChange={(e) => {
                   strategyEditedRef.current = true;
+                  optionsModifiedRef.current = true;
                   setIsPromptDirty(false);
                   const targetPrice = parseFloat(e.target.value) || 0;
                   setStrategyDraft((prev) => ({
@@ -898,13 +1126,13 @@ export const ProTradeDock: React.FC<ProTradeDockProps> = ({
                     trigger: { ...prev.trigger, targetPrice }
                   }));
                 }}
-                className="w-full bg-transparent text-right font-mono text-[11.5px] font-semibold text-[#1E2329] focus:outline-none border-none p-0 tabular-nums"
+                className="w-full bg-transparent text-right font-mono text-[11.5px] font-semibold text-[#1E2329] focus:outline-none border-none p-0 tabular-nums disabled:text-[#707A8A]"
               />
               <span className="text-[10px] font-mono text-[#707A8A] ml-1">USDC</span>
             </div>
           </div>
 
-          {/* 3. Order Size, Caps & Rule Name */}
+          {/* 3. Order Size, Est. Cost, Max Budget ($) & Rule Tag */}
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
             <label className="flex flex-col bg-[#FAFAFA] border border-[#EAECEF] rounded-[6px] px-2 py-1">
               <span className="text-[9px] font-mono uppercase text-[#707A8A]">
@@ -913,36 +1141,58 @@ export const ProTradeDock: React.FC<ProTradeDockProps> = ({
               <input
                 type="number"
                 step="any"
-                value={strategyDraft.tradeAmount || ''}
+                disabled={agentActionMode === 'CANCEL'}
+                value={agentActionMode === 'CANCEL' ? 0 : strategyDraft.tradeAmount || ''}
                 onChange={(e) => {
                   strategyEditedRef.current = true;
+                  optionsModifiedRef.current = true;
                   setIsPromptDirty(false);
                   const tradeAmount = parseFloat(e.target.value) || 0;
                   setStrategyDraft((prev) => ({ ...prev, tradeAmount }));
                 }}
-                className="bg-transparent font-mono text-[11.5px] font-semibold text-[#1E2329] focus:outline-none p-0 border-none tabular-nums"
+                className="bg-transparent font-mono text-[11.5px] font-semibold text-[#1E2329] focus:outline-none p-0 border-none tabular-nums disabled:opacity-50"
               />
             </label>
 
             <label className="flex flex-col bg-[#FAFAFA] border border-[#EAECEF] rounded-[6px] px-2 py-1">
               <span className="text-[9px] font-mono uppercase text-[#707A8A]">Est. Cost (USD)</span>
-              <span className="font-mono text-[11.5px] font-semibold text-[#1E2329] tabular-nums">
-                ${((strategyDraft.tradeAmount || 0) * strategyLivePrice).toFixed(2)}
+              <span
+                className={`font-mono text-[11.5px] font-semibold tabular-nums ${
+                  maxBudgetUsd > 0 && (strategyDraft.tradeAmount || 0) * strategyLivePrice > maxBudgetUsd
+                    ? 'text-[#F6465D]'
+                    : 'text-[#1E2329]'
+                }`}
+              >
+                $
+                {agentActionMode === 'CANCEL'
+                  ? '0.00'
+                  : ((strategyDraft.tradeAmount || 0) * strategyLivePrice).toLocaleString(undefined, {
+                      minimumFractionDigits: 2,
+                      maximumFractionDigits: 2
+                    })}
               </span>
             </label>
 
-            <label className="flex flex-col bg-[#FAFAFA] border border-[#EAECEF] rounded-[6px] px-2 py-1">
-              <span className="text-[9px] font-mono uppercase text-[#707A8A]">Max Budget</span>
+            <label
+              className={`flex flex-col bg-[#FAFAFA] border rounded-[6px] px-2 py-1 ${
+                maxBudgetUsd > 0 &&
+                agentActionMode !== 'CANCEL' &&
+                (strategyDraft.tradeAmount || 0) * strategyLivePrice > maxBudgetUsd
+                  ? 'border-[#F6465D]'
+                  : 'border-[#EAECEF]'
+              }`}
+            >
+              <span className="text-[9px] font-mono uppercase text-[#707A8A]">Max Budget ($)</span>
               <input
                 type="number"
                 step="any"
-                value={strategyDraft.spendingCap.maxTotalSpend || ''}
+                value={maxBudgetUsd || ''}
                 onChange={(e) => {
-                  strategyEditedRef.current = true;
-                  const maxTotalSpend = parseFloat(e.target.value) || 0;
+                  const val = parseFloat(e.target.value) || 0;
+                  setMaxBudgetUsd(val);
                   setStrategyDraft((prev) => ({
                     ...prev,
-                    spendingCap: { ...prev.spendingCap, maxTotalSpend }
+                    spendingCap: { ...prev.spendingCap, maxTotalSpend: val }
                   }));
                 }}
                 className="bg-transparent font-mono text-[11.5px] font-semibold text-[#1E2329] focus:outline-none p-0 border-none tabular-nums"
@@ -963,7 +1213,7 @@ export const ProTradeDock: React.FC<ProTradeDockProps> = ({
             </label>
           </div>
 
-          {/* 4. Execute Now / Arm Auto-Rule / Deactivate */}
+          {/* 4. Execute / Cancel Pair / Cancel All / Arm Auto-Rule */}
           <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
             <div className="flex items-center gap-2 text-[10.5px] font-mono text-[#707A8A] min-w-0">
               <span
@@ -972,46 +1222,70 @@ export const ProTradeDock: React.FC<ProTradeDockProps> = ({
                 }`}
               />
               <span className="truncate">
-                <strong className={strategyDraft.action === 'BUY' ? 'text-[#0ECB81]' : 'text-[#F6465D]'}>
-                  {strategyDraft.action}
-                </strong>{' '}
-                {strategyDraft.tradeAmount} {strategyAsset.unit} (Live: $
-                {formatAssetPrice(strategyLivePrice, true)})
+                {agentActionMode === 'CANCEL' ? (
+                  <strong className="text-[#1E2329]">CANCEL {strategyAsset.unit}/USDC</strong>
+                ) : (
+                  <>
+                    <strong className={agentActionMode === 'BUY' ? 'text-[#0ECB81]' : 'text-[#F6465D]'}>
+                      {agentActionMode}
+                    </strong>{' '}
+                    {strategyDraft.tradeAmount} {strategyAsset.unit} (Live: $
+                    {formatAssetPrice(strategyLivePrice, true)})
+                  </>
+                )}
               </span>
             </div>
 
-            <div className="flex items-center gap-1.5 shrink-0">
+            <div className="flex flex-wrap items-center gap-1.5 shrink-0">
               <button
                 type="button"
-                disabled={isSavingStrategy}
-                onClick={() => void persistAutoRule(false)}
+                disabled={isPaperBusy || isSavingStrategy || killSwitchActive}
+                onClick={() => void handleCancelTrades(`${strategyAsset.unit}/USDC`)}
+                title={`Cancel open ${strategyAsset.unit}/USDC positions, orders, and rules`}
                 className="h-[30px] px-2 rounded-[6px] bg-[#FDECEF] hover:bg-rose-100 text-[#F6465D] text-[10.5px] font-semibold transition disabled:opacity-50"
               >
-                Disarm
+                Cancel {strategyAsset.unit}
               </button>
               <button
                 type="button"
-                disabled={isSavingStrategy}
-                onClick={() => void persistAutoRule(true)}
-                className="h-[30px] px-2.5 rounded-[6px] bg-[#F5F5F5] hover:bg-[#EAECEF] text-[#1E2329] text-[10.5px] font-semibold transition disabled:opacity-50"
+                disabled={isPaperBusy || isSavingStrategy || killSwitchActive}
+                onClick={() => void handleCancelTrades('ALL')}
+                title="Cancel all active positions, open orders, and armed rules"
+                className="h-[30px] px-2 rounded-[6px] bg-[#F5F5F5] hover:bg-[#EAECEF] text-[#707A8A] hover:text-[#F6465D] text-[10.5px] font-semibold transition disabled:opacity-50"
               >
-                {isSavingStrategy ? '...' : `Arm @ $${strategyDraft.trigger.targetPrice}`}
+                Cancel All
               </button>
+              {agentActionMode !== 'CANCEL' && (
+                <button
+                  type="button"
+                  disabled={isSavingStrategy || killSwitchActive}
+                  onClick={() => void persistAutoRule(true)}
+                  className="h-[30px] px-2.5 rounded-[6px] bg-[#F5F5F5] hover:bg-[#EAECEF] text-[#1E2329] text-[10.5px] font-semibold transition disabled:opacity-50"
+                >
+                  {isSavingStrategy ? '...' : `Arm @ $${strategyDraft.trigger.targetPrice}`}
+                </button>
+              )}
               <button
                 type="button"
-                disabled={isPaperBusy}
+                disabled={isPaperBusy || killSwitchActive}
                 onClick={() => void handleExecuteFormNow()}
                 className={`h-[30px] px-3 rounded-[6px] text-white text-[10.5px] font-semibold transition disabled:opacity-50 ${
-                  strategyDraft.action === 'BUY'
+                  agentActionMode === 'CANCEL'
+                    ? 'bg-[#1E2329] hover:bg-black'
+                    : agentActionMode === 'BUY'
                     ? 'bg-[#0ECB81] hover:bg-[#0BB574]'
                     : 'bg-[#F6465D] hover:bg-[#E03B52]'
                 }`}
               >
-                {isPaperBusy
+                {killSwitchActive
+                  ? 'Trading Halted'
+                  : isPaperBusy
                   ? 'Executing...'
+                  : agentActionMode === 'CANCEL'
+                  ? `Cancel ${strategyAsset.unit} Trades`
                   : isPromptDirty && agentPrompt.trim()
-                  ? `Parse & Execute ${strategyDraft.action}`
-                  : `Execute ${strategyDraft.action} ${strategyDraft.tradeAmount} ${strategyAsset.unit}`}
+                  ? `Parse & Execute ${agentActionMode}`
+                  : `Execute ${agentActionMode} ${strategyDraft.tradeAmount} ${strategyAsset.unit}`}
               </button>
             </div>
           </div>

@@ -1,7 +1,12 @@
 'use client';
 
 import { useState, useEffect, useRef } from 'react';
-import { findCryptoAsset, isBackpackSupportedSymbol } from '../lib/cryptoAssets';
+import {
+  findCryptoAsset,
+  getBackpackFeedSymbol,
+  isBackpackSupportedSymbol
+} from '../lib/cryptoAssets';
+import { parseBackpackTickerFrame } from '../lib/backpackStreams';
 import { authFetch } from '../lib/authFetch';
 import { useAuth } from '../context/AuthContext';
 
@@ -53,7 +58,8 @@ export function useBackpackTicker(symbol: string = 'ETH_USDC'): BackpackTickerDa
     let backupTimeout: NodeJS.Timeout | null = null;
 
     const currentAsset = findCryptoAsset(symbol);
-    const nativeBp = isBackpackSupportedSymbol(currentAsset.bpSymbol);
+    const feedSymbol = getBackpackFeedSymbol(currentAsset);
+    const nativeBp = isBackpackSupportedSymbol(feedSymbol);
     prevPriceRef.current = currentAsset.defaultPrice;
     lastWsTickAtRef.current = 0;
 
@@ -190,10 +196,7 @@ export function useBackpackTicker(symbol: string = 'ETH_USDC'): BackpackTickerDa
           wsBackpack?.send(
             JSON.stringify({
               method: 'SUBSCRIBE',
-              params: [
-                `ticker.${currentAsset.bpSymbol}`,
-                `bookTicker.${currentAsset.bpSymbol}`
-              ]
+              params: [`ticker.${feedSymbol}`, `bookTicker.${feedSymbol}`]
             })
           );
         };
@@ -203,10 +206,10 @@ export function useBackpackTicker(symbol: string = 'ETH_USDC'): BackpackTickerDa
           try {
             const msg = JSON.parse(event.data);
 
-            if (msg.stream === `ticker.${currentAsset.bpSymbol}` && msg.data) {
-              const d = msg.data;
-              const nextPrice = parseFloat(d.c);
-              if (Number.isFinite(nextPrice) && nextPrice > 0) {
+            if (msg.stream === `ticker.${feedSymbol}` && msg.data) {
+              const parsed = parseBackpackTickerFrame(msg.data);
+              if (parsed) {
+                const nextPrice = parsed.lastPrice;
                 lastWsTickAtRef.current = Date.now();
                 let dir: 'up' | 'down' | null = null;
                 if (prevPriceRef.current && nextPrice !== prevPriceRef.current) {
@@ -214,20 +217,17 @@ export function useBackpackTicker(symbol: string = 'ETH_USDC'): BackpackTickerDa
                 }
                 prevPriceRef.current = nextPrice;
 
-                const open = parseFloat(d.o) || nextPrice;
-                const pct = open > 0 ? ((nextPrice - open) / open) * 100 : 0;
-
                 setData((prev) => ({
                   ...prev,
                   symbol: currentAsset.bpSymbol,
                   lastPrice: nextPrice,
-                  high24h: parseFloat(d.h) || prev.high24h,
-                  low24h: parseFloat(d.l) || prev.low24h,
-                  volume24h: parseFloat(d.v) || prev.volume24h,
-                  quoteVolume24h: parseFloat(d.V) || prev.quoteVolume24h,
-                  priceChange: nextPrice - open,
-                  priceChangePercent: pct,
-                  trades: parseInt(d.n, 10) || prev.trades,
+                  high24h: parsed.high24h ?? prev.high24h,
+                  low24h: parsed.low24h ?? prev.low24h,
+                  volume24h: parsed.volume24h ?? prev.volume24h,
+                  quoteVolume24h: parsed.quoteVolume24h ?? prev.quoteVolume24h,
+                  priceChange: parsed.priceChange ?? prev.priceChange,
+                  priceChangePercent: parsed.priceChangePercent ?? prev.priceChangePercent,
+                  trades: parsed.trades ?? prev.trades,
                   isLoading: false,
                   tickDirection: dir ?? prev.tickDirection,
                   isWsConnected: true,
@@ -237,7 +237,7 @@ export function useBackpackTicker(symbol: string = 'ETH_USDC'): BackpackTickerDa
               }
             }
 
-            if (msg.stream === `bookTicker.${currentAsset.bpSymbol}` && msg.data) {
+            if (msg.stream === `bookTicker.${feedSymbol}` && msg.data) {
               const d = msg.data;
               const ask = parseFloat(d.a);
               const bid = parseFloat(d.b);

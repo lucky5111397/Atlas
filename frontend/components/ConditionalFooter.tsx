@@ -8,8 +8,11 @@ import { AtlasBrandIcon } from './AtlasBrandIcon';
 export const ConditionalFooter: React.FC = () => {
   const pathname = usePathname();
 
-  // Hide giant multi-column footer on focused single-screen app routes like /terminal, /builder
-  if (pathname === '/terminal' || pathname === '/builder') {
+  // Hide giant multi-column footer on focused single-screen app routes like /terminal, /markets/[slug]
+  if (
+    pathname === '/terminal' ||
+    (pathname?.startsWith('/markets/') && pathname !== '/markets')
+  ) {
     return null;
   }
 
@@ -59,6 +62,11 @@ export const ConditionalFooter: React.FC = () => {
               <li>
                 <Link href="/dashboard" className="hover:text-[#c24127] transition">
                   Protocol Metrics
+                </Link>
+              </li>
+              <li>
+                <Link href="/how-it-works" className="hover:text-[#c24127] transition">
+                  How it Works
                 </Link>
               </li>
             </ul>
@@ -130,24 +138,24 @@ export const ConditionalFooter: React.FC = () => {
             </h4>
             <ul className="space-y-2.5 text-xs text-stone-600">
               <li>
-                <span className="hover:text-[#c24127] cursor-pointer transition">
+                <Link href="/how-it-works#overview" className="hover:text-[#c24127] transition">
                   Privacy Policy
-                </span>
+                </Link>
               </li>
               <li>
-                <span className="hover:text-[#c24127] cursor-pointer transition">
+                <Link href="/how-it-works#execution-modes" className="hover:text-[#c24127] transition">
                   Terms of Service
-                </span>
+                </Link>
               </li>
               <li>
-                <span className="hover:text-[#c24127] cursor-pointer transition">
+                <Link href="/how-it-works#agent-vault" className="hover:text-[#c24127] transition">
                   Security Audit
-                </span>
+                </Link>
               </li>
               <li>
-                <span className="hover:text-[#c24127] cursor-pointer transition">
+                <Link href="/how-it-works#audit-trail" className="hover:text-[#c24127] transition">
                   Cookie Policy
-                </span>
+                </Link>
               </li>
             </ul>
           </div>
@@ -159,24 +167,24 @@ export const ConditionalFooter: React.FC = () => {
             </h4>
             <ul className="space-y-2.5 text-xs text-stone-600">
               <li>
-                <span className="hover:text-[#c24127] cursor-pointer transition">
+                <Link href="/how-it-works#market-telemetry" className="hover:text-[#c24127] transition">
                   Backpack L2 Feed
-                </span>
+                </Link>
               </li>
               <li>
-                <span className="hover:text-[#c24127] cursor-pointer transition">
+                <Link href="/how-it-works#agent-vault" className="hover:text-[#c24127] transition">
                   AgentVault.sol
-                </span>
+                </Link>
               </li>
               <li>
-                <span className="hover:text-[#c24127] cursor-pointer transition">
+                <Link href="/how-it-works#audit-trail" className="hover:text-[#c24127] transition">
                   Hedera HCS Logger
-                </span>
+                </Link>
               </li>
               <li>
-                <span className="hover:text-[#c24127] cursor-pointer transition">
+                <Link href="/how-it-works" className="hover:text-[#c24127] transition">
                   Documentation
-                </span>
+                </Link>
               </li>
             </ul>
           </div>
