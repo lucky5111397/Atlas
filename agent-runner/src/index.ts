@@ -13,7 +13,7 @@ import { appendAuditEvent } from './db/auditRepository.js';
 import { generateCorrelationId } from './db/paperPreviewRepository.js';
 import { createAgentRunnerApp } from './app.js';
 
-const PORT = Number(process.env.AGENT_RUNNER_PORT || 3001);
+const PORT = Number(process.env.PORT || process.env.AGENT_RUNNER_PORT || 3001);
 
 // Core engine instances
 const matchingEngine = new MatchingEngine('ETH/USDC', 3045.0);
