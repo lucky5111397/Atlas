@@ -26,6 +26,7 @@ export interface AgentConfig {
   action: 'BUY' | 'SELL';
   tradeAmount: number;
   active: boolean;
+  executionMode?: 'PAPER' | 'VAULT';
   vaultAddress?: string;
   createdAt?: number;
 }
@@ -48,6 +49,9 @@ export interface TradeEventPayload {
   price: number;
   txHash?: string;
   reason?: string;
+  mode?: 'PAPER' | 'LOCAL_BOOK' | 'VAULT' | 'SIMULATED';
+  verifiedOnChain?: boolean;
+  correlationId?: string;
 }
 
 export interface OrderBookEntry {

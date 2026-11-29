@@ -6,7 +6,7 @@ export interface PriceTick {
   asset: string;
   price: number;
   timestamp: number;
-  source: 'orderbook' | 'manual' | 'backpack';
+  source: 'orderbook' | 'manual' | 'backpack' | 'binance';
 }
 
 export class PriceFeedService extends EventEmitter {

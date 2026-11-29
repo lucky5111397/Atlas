@@ -6,11 +6,30 @@ import {
   StorageUnavailableError
 } from './mongoClient.js';
 
-export type McpPermission = 'read:strategies' | 'read:orders';
+export type McpPermission =
+  | 'read:strategies'
+  | 'read:orders'
+  | 'read:portfolio'
+  | 'read:market'
+  | 'read:audit'
+  | 'write:paper'
+  | 'write:strategies'
+  | 'write:orders';
 
 export const MCP_READ_PERMISSIONS: readonly McpPermission[] = [
   'read:strategies',
   'read:orders'
+] as const;
+
+export const ALL_MCP_PERMISSIONS: readonly McpPermission[] = [
+  'read:strategies',
+  'read:orders',
+  'read:portfolio',
+  'read:market',
+  'read:audit',
+  'write:paper',
+  'write:strategies',
+  'write:orders'
 ] as const;
 
 export const MCP_TOKEN_PREFIX = 'atlas_mcp_';
@@ -100,6 +119,29 @@ export function hashMcpToken(rawToken: string): string {
   return createHash('sha256').update(rawToken).digest('hex');
 }
 
+export function validateMcpPermissions(rawPermissions: unknown): McpPermission[] {
+  if (!Array.isArray(rawPermissions) || rawPermissions.length === 0) {
+    throw new ValidationError('permissions must be a non-empty array of valid MCP permissions');
+  }
+
+  const deduped: McpPermission[] = [];
+  for (const item of rawPermissions) {
+    if (
+      typeof item !== 'string' ||
+      !(ALL_MCP_PERMISSIONS as readonly string[]).includes(item)
+    ) {
+      throw new ValidationError(
+        `Invalid MCP permission: ${String(item)}. Allowed permissions: ${ALL_MCP_PERMISSIONS.join(', ')}`
+      );
+    }
+    const perm = item as McpPermission;
+    if (!deduped.includes(perm)) {
+      deduped.push(perm);
+    }
+  }
+  return deduped;
+}
+
 function deriveStatus(doc: McpTokenDocument, nowMs = Date.now()): 'active' | 'revoked' | 'expired' {
   if (doc.revokedAt) return 'revoked';
   if (doc.expiresAt.getTime() <= nowMs) return 'expired';
@@ -134,10 +176,15 @@ export function createMcpTokenRepository(
   return {
     async createToken(
       firebaseUid: string,
-      options: { label?: string; ttlDays?: number } = {}
+      options: { label?: string; ttlDays?: number; permissions?: McpPermission[] } = {}
     ): Promise<CreatedMcpToken> {
       const rawLabel = typeof options.label === 'string' ? options.label.trim() : '';
       const label = (rawLabel || 'Claude Desktop').slice(0, 64);
+
+      const permissions =
+        options.permissions !== undefined
+          ? validateMcpPermissions(options.permissions)
+          : [...MCP_READ_PERMISSIONS];
 
       let ttlDays = DEFAULT_TOKEN_TTL_DAYS;
       if (options.ttlDays !== undefined) {
@@ -172,7 +219,7 @@ export function createMcpTokenRepository(
           tokenHash,
           tokenHint,
           label,
-          permissions: [...MCP_READ_PERMISSIONS],
+          permissions,
           createdAt: now,
           expiresAt,
           revokedAt: null,
@@ -239,7 +286,7 @@ export function createMcpTokenRepository(
 
     async verifyToken(
       rawToken: string,
-      requiredPermission: McpPermission
+      requiredPermission: McpPermission | readonly McpPermission[]
     ): Promise<VerifyMcpTokenResult> {
       if (!isMcpConnectionToken(rawToken)) {
         return { ok: false, reason: 'invalid' };
@@ -258,7 +305,12 @@ export function createMcpTokenRepository(
         if (doc.expiresAt.getTime() <= Date.now()) {
           return { ok: false, reason: 'expired' };
         }
-        if (!doc.permissions.includes(requiredPermission)) {
+
+        const required = Array.isArray(requiredPermission)
+          ? requiredPermission
+          : [requiredPermission];
+        const storedPerms = Array.isArray(doc.permissions) ? doc.permissions : [];
+        if (!required.some((perm) => storedPerms.includes(perm))) {
           return { ok: false, reason: 'forbidden' };
         }
 
@@ -270,7 +322,7 @@ export function createMcpTokenRepository(
           ok: true,
           firebaseUid: doc.firebaseUid,
           tokenId: doc.id,
-          permissions: [...doc.permissions]
+          permissions: [...storedPerms]
         };
       } catch (err) {
         if (err instanceof StorageUnavailableError) throw err;

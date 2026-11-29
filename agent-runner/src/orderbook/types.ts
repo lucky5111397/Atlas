@@ -14,12 +14,17 @@ export interface Order {
   remainingQuantity: number;
   status: OrderStatus;
   timestamp: number;
+  unfilledCancelledQuantity?: number;
+  finalizedReason?: string;
 }
 
 export interface TradeFill {
   tradeId: string;
   makerOrderId: string;
   takerOrderId: string;
+  makerUserId?: string;
+  takerUserId?: string;
+  symbol?: string;
   side: OrderSide;
   price: number;
   quantity: number;
@@ -46,4 +51,20 @@ export interface CreateOrderParams {
   type?: OrderType;
   price?: number;
   quantity: number;
+}
+
+export interface OrderPreviewEstimation {
+  symbol: string;
+  side: OrderSide;
+  type: OrderType;
+  price: number;
+  quantity: number;
+  estimatedFilledQuantity: number;
+  estimatedRestingQuantity: number;
+  estimatedCancelledRemainder: number;
+  estimatedAvgFillPrice: number | null;
+  estimatedNotionalUsd: number;
+  estimatedFillsCount: number;
+  wouldCrossBook: boolean;
+  bookLastPrice: number;
 }

@@ -15,6 +15,7 @@ export interface AuthenticatedUser {
   photoURL: string | null;
   authType?: 'firebase' | 'mcp_token';
   mcpTokenId?: string;
+  mcpPermissions?: McpPermission[];
 }
 
 export interface AuthMiddlewareDeps {
@@ -25,6 +26,10 @@ export interface AuthMiddlewareDeps {
   verifyMcpConnectionToken?: (
     rawToken: string,
     requiredPermission: McpPermission
+  ) => Promise<VerifyMcpTokenResult>;
+  verifyMcpConnectionTokenAny?: (
+    rawToken: string,
+    requiredPermissions: readonly McpPermission[]
   ) => Promise<VerifyMcpTokenResult>;
 }
 
@@ -62,7 +67,7 @@ async function authenticateWithFirebase(
 ): Promise<void> {
   if (isMcpConnectionToken(token)) {
     res.status(401).json({
-      error: 'Unauthorized: read-only MCP connection tokens cannot access this endpoint'
+      error: 'Unauthorized: MCP connection tokens cannot access this endpoint'
     });
     return;
   }
@@ -92,6 +97,32 @@ async function authenticateWithFirebase(
   }
 }
 
+async function resolveMcpTokenAuth(
+  token: string,
+  requiredPermissions: readonly McpPermission[],
+  deps: AuthMiddlewareDeps
+): Promise<VerifyMcpTokenResult> {
+  if (deps.verifyMcpConnectionTokenAny) {
+    return deps.verifyMcpConnectionTokenAny(token, requiredPermissions);
+  }
+  if (deps.verifyMcpConnectionToken) {
+    if (requiredPermissions.length === 1) {
+      return deps.verifyMcpConnectionToken(token, requiredPermissions[0]);
+    }
+    for (const perm of requiredPermissions) {
+      const result = await deps.verifyMcpConnectionToken(token, perm);
+      if (result.ok) {
+        return result;
+      }
+      if (result.reason !== 'forbidden') {
+        return result;
+      }
+    }
+    return { ok: false, reason: 'forbidden' };
+  }
+  return verifyMcpToken(token, requiredPermissions);
+}
+
 /**
  * Factory for Firebase-only authentication middleware (supports test injection).
  */
@@ -108,13 +139,18 @@ export function createRequireFirebaseAuth(deps: AuthMiddlewareDeps = {}) {
 }
 
 /**
- * Middleware allowing either a Firebase ID token or a scoped read-only MCP connection token.
+ * Middleware allowing either a Firebase ID token or a scoped MCP connection token
+ * holding the required permission (or any of the provided permissions).
  */
-export function createRequireFirebaseOrMcpReadAuth(
-  requiredPermission: McpPermission,
+export function createRequireFirebaseOrMcpAuth(
+  requiredPermission: McpPermission | readonly McpPermission[],
   deps: AuthMiddlewareDeps = {}
 ) {
-  return async function requireFirebaseOrMcpReadAuthMiddleware(
+  const requiredList = Array.isArray(requiredPermission)
+    ? requiredPermission
+    : [requiredPermission];
+
+  return async function requireFirebaseOrMcpAuthMiddleware(
     req: Request,
     res: Response,
     next: NextFunction
@@ -127,12 +163,13 @@ export function createRequireFirebaseOrMcpReadAuth(
       return;
     }
 
-    const verifyMcp = deps.verifyMcpConnectionToken ?? verifyMcpToken;
     try {
-      const result = await verifyMcp(token, requiredPermission);
+      const result = await resolveMcpTokenAuth(token, requiredList, deps);
       if (!result.ok) {
         if (result.reason === 'forbidden') {
-          res.status(403).json({ error: 'Forbidden: MCP token lacks required permission' });
+          res.status(403).json({
+            error: `Forbidden: MCP token lacks required permission (${requiredList.join(' or ')})`
+          });
           return;
         }
         res.status(401).json({
@@ -147,7 +184,8 @@ export function createRequireFirebaseOrMcpReadAuth(
         displayName: null,
         photoURL: null,
         authType: 'mcp_token',
-        mcpTokenId: result.tokenId
+        mcpTokenId: result.tokenId,
+        mcpPermissions: result.permissions
       };
       next();
     } catch (err) {
@@ -158,6 +196,26 @@ export function createRequireFirebaseOrMcpReadAuth(
       res.status(401).json({ error: 'Unauthorized: failed to verify MCP connection token' });
     }
   };
+}
+
+/**
+ * Middleware allowing either a Firebase ID token or an MCP token with ANY of the listed permissions.
+ */
+export function createRequireFirebaseOrMcpAnyAuth(
+  requiredPermissions: readonly McpPermission[],
+  deps: AuthMiddlewareDeps = {}
+) {
+  return createRequireFirebaseOrMcpAuth(requiredPermissions, deps);
+}
+
+/**
+ * Backward-compatible alias for single-permission Firebase-or-MCP middleware.
+ */
+export function createRequireFirebaseOrMcpReadAuth(
+  requiredPermission: McpPermission,
+  deps: AuthMiddlewareDeps = {}
+) {
+  return createRequireFirebaseOrMcpAuth(requiredPermission, deps);
 }
 
 /**

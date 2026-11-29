@@ -7,7 +7,7 @@
     "build": "tsc",
     "start": "node dist/agent-runner/src/index.js",
     "dev": "tsx watch src/index.ts",
-    "test": "tsx --test src/mcpIntegration.test.ts src/aiStrategyDraft.test.ts"
+    "test": "tsx --test src/mcpIntegration.test.ts src/aiStrategyDraft.test.ts src/paperTrading.test.ts src/orderbook/matchingEngine.test.ts src/tradingSafety.test.ts"
   },
   "dependencies": {
     "cors": "^2.8.5",

@@ -215,3 +215,20 @@ test('interpretPaperTradeWithAi parses mocked Gemma-4-31B-IT JSON response clean
   assert.equal(intent.modelUsed, 'Gemma-4-31B-IT');
   assert.equal(intent.reasoning, 'Taking profit on 2 ETH at $1,850.');
 });
+
+test('applyPaperTradeToState rejects LIMIT orders in paper mode', () => {
+  const initial = createInitialPaperPortfolio('test-user-limit');
+  assert.throws(
+    () =>
+      applyPaperTradeToState(initial, {
+        symbol: 'ETH/USDC',
+        side: 'BUY',
+        orderType: 'LIMIT',
+        quantity: 1,
+        price: 2500,
+        source: 'MANUAL'
+      }),
+    PaperTradeValidationError
+  );
+  assert.equal(initial.cashBalanceUsd, PAPER_STARTING_BALANCE_USD);
+});

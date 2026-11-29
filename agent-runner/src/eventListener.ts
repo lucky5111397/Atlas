@@ -5,8 +5,17 @@ import { AGENT_VAULT_ABI } from './contractClient.js';
 import { verifyFirebaseIdToken } from './auth/firebaseAdmin.js';
 import { listTradeEventsByUid, upsertTradeEvent } from './db/tradeEventRepository.js';
 import type { TradeEventPayload } from '../../shared/types/agentConfig.js';
+import type { AppendAuditEventInput } from './db/auditRepository.js';
 
 const WS_AUTH_TIMEOUT_MS = 5000;
+
+export interface ContractLogLike {
+  eventName?: string;
+  args?: Record<string, unknown>;
+  transactionHash?: string;
+  logIndex?: number | bigint;
+  address?: string;
+}
 
 export class EventListenerService {
   private wss: WebSocketServer | null = null;
@@ -14,13 +23,26 @@ export class EventListenerService {
   private authenticatedClients = new Map<WebSocket, string>();
   private unwatchList: Array<() => void> = [];
   private activeVaultOwnerUid: string | null = null;
+  private vaultOwners = new Map<string, string>(); // lowercased vaultAddress -> uid
+  private auditAppender: ((event: AppendAuditEventInput) => Promise<unknown>) | null = null;
 
   constructor(contractClient: ContractClient) {
     this.contractClient = contractClient;
   }
 
+  public setAuditAppender(appender: (event: AppendAuditEventInput) => Promise<unknown>): void {
+    this.auditAppender = appender;
+  }
+
   public setActiveVaultOwnerUid(uid: string | null): void {
     this.activeVaultOwnerUid = uid;
+  }
+
+  public watchVaultForUser(uid: string, vaultAddress: string): void {
+    const trimmed = vaultAddress.trim();
+    if (!trimmed) return;
+    this.vaultOwners.set(trimmed.toLowerCase(), uid);
+    this.startContractWatcher();
   }
 
   public attachWebSocketServer(wss: WebSocketServer): void {
@@ -114,99 +136,136 @@ export class EventListenerService {
     return saved;
   }
 
-  public startContractWatcher(): void {
+  public stopContractWatcher(): void {
     for (const unwatch of this.unwatchList) {
-      try { unwatch(); } catch {}
+      try {
+        unwatch();
+      } catch {}
     }
     this.unwatchList = [];
+  }
 
-    const vault = this.contractClient.vaultAddress;
-    if (!vault) return;
+  public startContractWatcher(): void {
+    this.stopContractWatcher();
 
-    try {
-      const unwatchAll = this.contractClient.publicClient.watchContractEvent({
-        address: vault,
-        abi: AGENT_VAULT_ABI,
-        onLogs: (logs) => {
-          for (const log of logs) {
-            void this.handleContractLog(log);
+    const addresses = new Set<string>(this.vaultOwners.keys());
+    if (this.contractClient.vaultAddress) {
+      addresses.add(this.contractClient.vaultAddress.toLowerCase());
+    }
+
+    for (const addr of addresses) {
+      try {
+        const unwatchAll = this.contractClient.publicClient.watchContractEvent({
+          address: addr as `0x${string}`,
+          abi: AGENT_VAULT_ABI,
+          onLogs: (logs) => {
+            for (const log of logs) {
+              void this.handleContractLog(log as unknown as ContractLogLike, addr);
+            }
+          },
+          onError: (err) => {
+            console.warn('[events] watch error:', (err as Error).message);
           }
-        },
-        onError: (err) => {
-          console.warn('[events] watch error:', (err as Error).message);
-        }
-      });
-      this.unwatchList.push(unwatchAll);
-    } catch (err) {
-      console.warn('[events] failed to watch events:', (err as Error).message);
+        });
+        this.unwatchList.push(unwatchAll);
+      } catch (err) {
+        console.warn('[events] failed to watch events:', (err as Error).message);
+      }
     }
   }
 
-  private async handleContractLog(log: any): Promise<void> {
-    const ownerUid = this.activeVaultOwnerUid;
+  public async handleContractLog(log: ContractLogLike, watchedAddress?: string): Promise<void> {
+    const addrKey = (log.address || watchedAddress || '').toLowerCase();
+    const ownerUid = (addrKey && this.vaultOwners.get(addrKey)) || this.activeVaultOwnerUid;
     if (!ownerUid) return;
 
     const eventName = log.eventName;
-    const args = log.args;
+    const args = log.args ?? {};
     let payload: TradeEventPayload | null = null;
     const now = Date.now();
+    const txShort = log.transactionHash ? log.transactionHash.slice(2, 10) : String(now);
+    const logIdx = log.logIndex !== undefined ? String(log.logIndex) : '0';
 
-    if (eventName === 'TradeExecuted') {
+    if (eventName === 'TradeAttempted') {
       payload = {
-        tradeId: args.tradeId?.toString() || '0',
+        tradeId: `ATT-${txShort}-${logIdx}`,
+        timestamp: now,
+        status: 'ATTEMPTED',
+        asset: 'ETH/USDC',
+        action: 'BUY',
+        amount: Number(formatEther((args.amount as bigint) || 0n)),
+        price: Number(args.price || 0) / 100,
+        txHash: log.transactionHash,
+        reason: `On-chain executeTrade attempted by ${String(args.caller || 'agent')}`,
+        mode: 'VAULT',
+        verifiedOnChain: true
+      };
+    } else if (eventName === 'TradeExecuted') {
+      payload = {
+        tradeId: args.tradeId?.toString() || `EXE-${txShort}-${logIdx}`,
         timestamp: now,
         status: 'EXECUTED',
         asset: 'ETH/USDC',
         action: 'BUY',
-        amount: Number(formatEther(args.amount || 0n)),
+        amount: Number(formatEther((args.amount as bigint) || 0n)),
         price: Number(args.price || 0) / 100,
-        txHash: log.transactionHash
+        txHash: log.transactionHash,
+        mode: 'VAULT',
+        verifiedOnChain: true
       };
     } else if (eventName === 'TradePendingApproval') {
       payload = {
-        tradeId: args.tradeId?.toString() || '0',
+        tradeId: args.tradeId?.toString() || `PND-${txShort}-${logIdx}`,
         timestamp: now,
         status: 'PENDING_APPROVAL',
         asset: 'ETH/USDC',
         action: 'BUY',
-        amount: Number(formatEther(args.amount || 0n)),
+        amount: Number(formatEther((args.amount as bigint) || 0n)),
         price: Number(args.price || 0) / 100,
-        txHash: log.transactionHash
+        txHash: log.transactionHash,
+        mode: 'VAULT',
+        verifiedOnChain: true
       };
     } else if (eventName === 'TradeApproved') {
       payload = {
-        tradeId: args.tradeId?.toString() || '0',
+        tradeId: args.tradeId?.toString() || `APR-${txShort}-${logIdx}`,
         timestamp: now,
         status: 'APPROVED',
         asset: 'ETH/USDC',
         action: 'BUY',
-        amount: Number(formatEther(args.amount || 0n)),
+        amount: Number(formatEther((args.amount as bigint) || 0n)),
         price: Number(args.price || 0) / 100,
-        txHash: log.transactionHash
+        txHash: log.transactionHash,
+        mode: 'VAULT',
+        verifiedOnChain: true
       };
     } else if (eventName === 'TradeRejected') {
       payload = {
-        tradeId: '0',
+        tradeId: `REJ-${txShort}-${logIdx}`,
         timestamp: now,
         status: 'REJECTED',
         asset: 'ETH/USDC',
         action: 'BUY',
-        amount: Number(formatEther(args.amount || 0n)),
+        amount: Number(formatEther((args.amount as bigint) || 0n)),
         price: Number(args.price || 0) / 100,
         txHash: log.transactionHash,
-        reason: args.reason
+        reason: typeof args.reason === 'string' ? args.reason : 'Rejected on-chain',
+        mode: 'VAULT',
+        verifiedOnChain: true
       };
     } else if (eventName === 'KillSwitchTriggered') {
       payload = {
-        tradeId: 'KILL',
+        tradeId: `KILL-${txShort}-${logIdx}`,
         timestamp: now,
         status: 'KILLED',
         asset: 'ETH/USDC',
         action: 'BUY',
-        amount: Number(formatEther(args.refundedAmount || 0n)),
+        amount: Number(formatEther((args.refundedAmount as bigint) || 0n)),
         price: 0,
         txHash: log.transactionHash,
-        reason: 'Emergency kill switch triggered by owner'
+        reason: 'Emergency kill switch triggered by owner',
+        mode: 'VAULT',
+        verifiedOnChain: true
       };
     }
 
@@ -215,6 +274,36 @@ export class EventListenerService {
         await this.pushEventForUser(ownerUid, payload);
       } catch (err) {
         console.warn('[events] failed to persist contract event:', (err as Error).message);
+      }
+
+      if (this.auditAppender) {
+        try {
+          await this.auditAppender({
+            firebaseUid: ownerUid,
+            correlationId: log.transactionHash ? `tx_${log.transactionHash}` : `evt_${now}_${logIdx}`,
+            actorType: 'CONTRACT_WATCHER',
+            mode: 'VAULT',
+            eventType: 'CONTRACT_EVENT',
+            status: payload.status,
+            outcome: payload.status,
+            symbol: payload.asset,
+            side: payload.action,
+            quantity: payload.amount,
+            price: payload.price,
+            priceSource: 'on_chain',
+            reason: payload.reason,
+            tradeId: payload.tradeId,
+            txHash: payload.txHash,
+            verification: {
+              verified: true,
+              source: 'AgentVault',
+              details: `Verified on-chain ${eventName} event`
+            },
+            timestamp: payload.timestamp
+          });
+        } catch (err) {
+          console.warn('[events] failed to append audit event:', (err as Error).message);
+        }
       }
     }
   }

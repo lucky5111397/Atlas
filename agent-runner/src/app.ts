@@ -1,6 +1,6 @@
-import express, { type Express, type Response } from 'express';
+import express, { type Express, type Request, type Response } from 'express';
 import cors from 'cors';
-import type { MatchingEngine } from './orderbook/matchingEngine.js';
+import { LocalBookValidationError, MatchingEngine, normalizeLocalBookSymbol } from './orderbook/matchingEngine.js';
 import type { PriceFeedService } from './priceFeed.js';
 import type { ContractClient } from './contractClient.js';
 import type { RuleEngine } from './ruleEngine.js';
@@ -8,21 +8,28 @@ import type { EventListenerService } from './eventListener.js';
 import { backpackClient } from './backpackClient.js';
 import {
   createRequireFirebaseAuth,
-  createRequireFirebaseOrMcpReadAuth,
+  createRequireFirebaseOrMcpAnyAuth,
+  createRequireFirebaseOrMcpAuth,
   type AuthMiddlewareDeps
 } from './middleware/requireFirebaseAuth.js';
-import { ForbiddenError, StorageUnavailableError } from './db/mongoClient.js';
+import { ForbiddenError, isMongoConfigured, StorageUnavailableError } from './db/mongoClient.js';
 import { findUserProfileByUid, upsertUserProfile } from './db/userRepository.js';
 import {
+  AmbiguousStrategyNameError,
+  deactivateAllStrategiesForUser,
   deleteStrategyForUser,
   findLatestStrategyByUid,
   findStrategyByIdForUser,
   getDefaultConfigForUser,
   listStrategiesByUid,
+  resolveStrategyByIdOrNameForUser,
+  setStrategyActiveForUser,
   upsertStrategy
 } from './db/strategyRepository.js';
 import {
   cancelOrderForUser,
+  findOrderById,
+  listAllOrdersByUid,
   listOpenOrdersByUid,
   saveUserOrder,
   updateExistingOrderState
@@ -32,9 +39,9 @@ import {
   listTradeEventsByUid
 } from './db/tradeEventRepository.js';
 import {
+  ALL_MCP_PERMISSIONS,
   createMcpTokenForUser,
   listMcpTokensByUid,
-  MCP_READ_PERMISSIONS,
   revokeMcpTokenForUser,
   ValidationError
 } from './db/mcpTokenRepository.js';
@@ -45,11 +52,65 @@ import {
 } from './ai/strategyDraft.js';
 import { interpretPaperTradeWithAi } from './ai/paperTradeAgent.js';
 import {
+  applyPaperTradeToState,
+  buildPaperPortfolioSummary,
   executePaperTradeForUser,
+  executePaperTradeWithVersion,
   getOrCreatePaperPortfolio,
   PaperTradeValidationError,
-  resetPaperPortfolioForUser
+  PortfolioConflictError,
+  resetPaperPortfolioForUser,
+  restorePaperPortfolioState
 } from './db/paperPortfolioRepository.js';
+import {
+  consumePaperPreview,
+  createPaperPreview,
+  findPaperPreviewById,
+  generateCorrelationId,
+  generatePreviewId,
+  PAPER_PREVIEW_TTL_MS,
+  unconsumePaperPreview,
+  type PaperPreviewRecord
+} from './db/paperPreviewRepository.js';
+import {
+  claimOrLookupIdempotency,
+  markIdempotencyCompleted,
+  releaseIdempotencyClaim
+} from './db/idempotencyRepository.js';
+import {
+  defaultMarketQuoteService,
+  normalizeQuoteSymbol,
+  QuoteUnavailableError,
+  type MarketQuoteService
+} from './marketQuoteService.js';
+import {
+  listFillsByUid,
+  listFillsForOrderOrCorrelation,
+  saveOrderFills,
+  type OrderFillRecord
+} from './db/fillRepository.js';
+import {
+  consumeOrderbookPreview,
+  createOrderbookPreview,
+  findOrderbookPreviewById,
+  ORDERBOOK_PREVIEW_TTL_MS,
+  unconsumeOrderbookPreview,
+  type OrderbookPreviewRecord
+} from './db/orderbookPreviewRepository.js';
+import {
+  appendAuditEvent,
+  assertAuditTrailOwnership,
+  buildAuditTrailResponse,
+  buildMergedAuditEvents,
+  extractLegacyPaperTrades,
+  filterAndPaginateAuditEvents,
+  findAuditEventsByLookupId,
+  listAuditEventsByUid,
+  parseAuditTimestampFilter,
+  type AppendAuditEventInput,
+  type AuditActorType
+} from './db/auditRepository.js';
+import type { AgentConfig } from '../../shared/types/agentConfig.js';
 
 export interface AgentRunnerAppDeps {
   matchingEngine: MatchingEngine;
@@ -59,17 +120,24 @@ export interface AgentRunnerAppDeps {
   eventListener: EventListenerService;
   auth?: AuthMiddlewareDeps;
   aiDraftGenerator?: StrategyDraftGenerator;
+  marketQuoteService?: MarketQuoteService;
+  previewTtlMs?: number;
   repositories?: {
     findUserProfileByUid?: typeof findUserProfileByUid;
     upsertUserProfile?: typeof upsertUserProfile;
     deleteStrategyForUser?: typeof deleteStrategyForUser;
     findLatestStrategyByUid?: typeof findLatestStrategyByUid;
     findStrategyByIdForUser?: typeof findStrategyByIdForUser;
+    resolveStrategyByIdOrNameForUser?: typeof resolveStrategyByIdOrNameForUser;
+    setStrategyActiveForUser?: typeof setStrategyActiveForUser;
+    deactivateAllStrategiesForUser?: typeof deactivateAllStrategiesForUser;
     getDefaultConfigForUser?: typeof getDefaultConfigForUser;
     listStrategiesByUid?: typeof listStrategiesByUid;
     upsertStrategy?: typeof upsertStrategy;
     cancelOrderForUser?: typeof cancelOrderForUser;
     listOpenOrdersByUid?: typeof listOpenOrdersByUid;
+    listAllOrdersByUid?: typeof listAllOrdersByUid;
+    findOrderById?: typeof findOrderById;
     saveUserOrder?: typeof saveUserOrder;
     updateExistingOrderState?: typeof updateExistingOrderState;
     findTradeEventForUser?: typeof findTradeEventForUser;
@@ -77,6 +145,28 @@ export interface AgentRunnerAppDeps {
     createMcpTokenForUser?: typeof createMcpTokenForUser;
     listMcpTokensByUid?: typeof listMcpTokensByUid;
     revokeMcpTokenForUser?: typeof revokeMcpTokenForUser;
+    getOrCreatePaperPortfolio?: typeof getOrCreatePaperPortfolio;
+    executePaperTradeForUser?: typeof executePaperTradeForUser;
+    executePaperTradeWithVersion?: typeof executePaperTradeWithVersion;
+    restorePaperPortfolioState?: typeof restorePaperPortfolioState;
+    resetPaperPortfolioForUser?: typeof resetPaperPortfolioForUser;
+    createPaperPreview?: typeof createPaperPreview;
+    findPaperPreviewById?: typeof findPaperPreviewById;
+    consumePaperPreview?: typeof consumePaperPreview;
+    unconsumePaperPreview?: typeof unconsumePaperPreview;
+    claimOrLookupIdempotency?: typeof claimOrLookupIdempotency;
+    markIdempotencyCompleted?: typeof markIdempotencyCompleted;
+    releaseIdempotencyClaim?: typeof releaseIdempotencyClaim;
+    saveOrderFills?: typeof saveOrderFills;
+    listFillsByUid?: typeof listFillsByUid;
+    listFillsForOrderOrCorrelation?: typeof listFillsForOrderOrCorrelation;
+    createOrderbookPreview?: typeof createOrderbookPreview;
+    findOrderbookPreviewById?: typeof findOrderbookPreviewById;
+    consumeOrderbookPreview?: typeof consumeOrderbookPreview;
+    unconsumeOrderbookPreview?: typeof unconsumeOrderbookPreview;
+    appendAuditEvent?: typeof appendAuditEvent;
+    listAuditEventsByUid?: typeof listAuditEventsByUid;
+    findAuditEventsByLookupId?: typeof findAuditEventsByLookupId;
   };
 }
 
@@ -85,31 +175,248 @@ export function handleRepositoryError(res: Response, err: unknown, fallbackMsg: 
     res.status(403).json({ error: err.message });
     return;
   }
+  if (err instanceof QuoteUnavailableError) {
+    res.status(503).json({ error: err.message, code: err.code, symbol: err.symbol });
+    return;
+  }
+  if (err instanceof PortfolioConflictError) {
+    res.status(409).json({ error: err.message, code: err.code });
+    return;
+  }
+  if (err instanceof AmbiguousStrategyNameError) {
+    res.status(409).json({ error: err.message, code: err.code, matches: err.matches });
+    return;
+  }
   if (err instanceof StorageUnavailableError) {
     res.status(503).json({ error: 'Database storage is temporarily unavailable. Please retry.' });
     return;
   }
-  if (err instanceof ValidationError || err instanceof PaperTradeValidationError) {
-    res.status(400).json({ error: err.message });
+  if (
+    err instanceof ValidationError ||
+    err instanceof PaperTradeValidationError ||
+    err instanceof LocalBookValidationError
+  ) {
+    const code =
+      err instanceof PaperTradeValidationError || err instanceof LocalBookValidationError
+        ? err.code
+        : undefined;
+    res.status(400).json({ error: err.message, ...(code ? { code } : {}) });
     return;
   }
   res.status(400).json({ error: (err as Error).message || fallbackMsg });
 }
 
+function resolveActor(req: Request): { actorType: AuditActorType; mcpTokenId: string | null } {
+  if (req.auth?.authType === 'mcp_token') {
+    return {
+      actorType: 'MCP',
+      mcpTokenId: req.auth.mcpTokenId ?? null
+    };
+  }
+  return {
+    actorType: 'WEB',
+    mcpTokenId: null
+  };
+}
+
+function validateNewStrategyBody(body: Record<string, unknown>, isMcpCaller: boolean): Partial<AgentConfig> {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    throw new ValidationError('Request body must be a JSON object');
+  }
+
+  if (isMcpCaller) {
+    if (
+      body.executionMode === 'VAULT' ||
+      (typeof body.vaultAddress === 'string' && body.vaultAddress.trim() !== '')
+    ) {
+      throw new ForbiddenError(
+        'Forbidden: MCP tokens can only create or manage PAPER strategies (VAULT mode and vaultAddress are disallowed)'
+      );
+    }
+  }
+
+  const name = typeof body.name === 'string' ? body.name.trim() : '';
+  if (!name) {
+    throw new ValidationError('Strategy name is required');
+  }
+
+  const rawPair = typeof body.assetPair === 'string' ? body.assetPair : (body.trigger as { asset?: string } | undefined)?.asset;
+  const assetPair = normalizeQuoteSymbol(String(rawPair || 'ETH/USDC'));
+
+  const action = body.action === 'SELL' ? 'SELL' : body.action === 'BUY' ? 'BUY' : null;
+  if (!action) {
+    throw new ValidationError('Strategy action must be BUY or SELL');
+  }
+
+  const trigger = body.trigger as { asset?: unknown; type?: unknown; targetPrice?: unknown } | undefined;
+  if (!trigger || typeof trigger !== 'object') {
+    throw new ValidationError('Strategy trigger is required');
+  }
+  const triggerType =
+    trigger.type === 'PRICE_BELOW' || trigger.type === 'PRICE_ABOVE' ? trigger.type : null;
+  if (!triggerType) {
+    throw new ValidationError('trigger.type must be PRICE_BELOW or PRICE_ABOVE');
+  }
+  const targetPrice = Number(trigger.targetPrice);
+  if (!Number.isFinite(targetPrice) || targetPrice <= 0) {
+    throw new ValidationError('trigger.targetPrice must be a positive number');
+  }
+
+  const tradeAmount = Number(body.tradeAmount);
+  if (!Number.isFinite(tradeAmount) || tradeAmount <= 0) {
+    throw new ValidationError('tradeAmount must be a positive number');
+  }
+
+  const spendingCap = body.spendingCap as
+    | { maxTotalSpend?: unknown; maxPerTradeSpend?: unknown; currentTotalSpend?: unknown }
+    | undefined;
+  if (!spendingCap || typeof spendingCap !== 'object') {
+    throw new ValidationError('spendingCap is required');
+  }
+  const maxPerTradeSpend = Number(spendingCap.maxPerTradeSpend);
+  const maxTotalSpend = Number(spendingCap.maxTotalSpend);
+  if (!Number.isFinite(maxPerTradeSpend) || maxPerTradeSpend <= 0) {
+    throw new ValidationError('spendingCap.maxPerTradeSpend must be a positive number');
+  }
+  if (!Number.isFinite(maxTotalSpend) || maxTotalSpend <= 0) {
+    throw new ValidationError('spendingCap.maxTotalSpend must be a positive number');
+  }
+  if (tradeAmount > maxPerTradeSpend || maxPerTradeSpend > maxTotalSpend) {
+    throw new ValidationError('Must satisfy tradeAmount <= maxPerTradeSpend <= maxTotalSpend');
+  }
+
+  const approvalThreshold = body.approvalThreshold as { thresholdAmount?: unknown } | undefined;
+  if (!approvalThreshold || typeof approvalThreshold !== 'object') {
+    throw new ValidationError('approvalThreshold is required');
+  }
+  const thresholdAmount = Number(approvalThreshold.thresholdAmount);
+  if (!Number.isFinite(thresholdAmount) || thresholdAmount < 0) {
+    throw new ValidationError('approvalThreshold.thresholdAmount must be a non-negative number');
+  }
+
+  const executionMode: 'PAPER' | 'VAULT' = isMcpCaller
+    ? 'PAPER'
+    : body.executionMode === 'VAULT'
+      ? 'VAULT'
+      : 'PAPER';
+  const vaultAddress =
+    executionMode === 'PAPER'
+      ? ''
+      : typeof body.vaultAddress === 'string'
+        ? body.vaultAddress.trim()
+        : '';
+
+  return {
+    ...(typeof body.id === 'string' && body.id.trim() ? { id: body.id.trim() } : {}),
+    name: name.slice(0, 80),
+    assetPair,
+    action,
+    trigger: {
+      asset: assetPair,
+      type: triggerType,
+      targetPrice
+    },
+    tradeAmount,
+    spendingCap: {
+      maxTotalSpend,
+      maxPerTradeSpend,
+      currentTotalSpend: Number(spendingCap.currentTotalSpend) || 0
+    },
+    approvalThreshold: {
+      thresholdAmount
+    },
+    active: body.active === true,
+    executionMode,
+    vaultAddress
+  };
+}
+
 export function createAgentRunnerApp(deps: AgentRunnerAppDeps): Express {
   const { matchingEngine, priceFeed, contractClient, ruleEngine, eventListener } = deps;
   const authDeps = deps.auth ?? {};
+  const quoteService = deps.marketQuoteService ?? defaultMarketQuoteService;
+  const previewTtlMs = deps.previewTtlMs ?? PAPER_PREVIEW_TTL_MS;
+  const orderbookPreviewTtlMs = deps.previewTtlMs ?? ORDERBOOK_PREVIEW_TTL_MS;
+
+  const hasCustomAuditAppender = Boolean(deps.repositories?.appendAuditEvent);
+
+  const resolveStrategyFn: typeof resolveStrategyByIdOrNameForUser =
+    deps.repositories?.resolveStrategyByIdOrNameForUser ??
+    (async (uid: string, idOrName: string) => {
+      if (deps.repositories?.findStrategyByIdForUser || deps.repositories?.listStrategiesByUid) {
+        const byId = deps.repositories?.findStrategyByIdForUser
+          ? await deps.repositories.findStrategyByIdForUser(uid, idOrName)
+          : null;
+        if (byId) return byId;
+        const all = deps.repositories?.listStrategiesByUid
+          ? await deps.repositories.listStrategiesByUid(uid)
+          : [];
+        const byName = all.filter((s) => s.name === idOrName);
+        if (byName.length === 0) return null;
+        if (byName.length > 1) {
+          throw new AmbiguousStrategyNameError(
+            idOrName,
+            byName.map((s) => ({ id: s.id, name: s.name }))
+          );
+        }
+        return byName[0];
+      }
+      return resolveStrategyByIdOrNameForUser(uid, idOrName);
+    });
+
   const repos = {
     findUserProfileByUid: deps.repositories?.findUserProfileByUid ?? findUserProfileByUid,
     upsertUserProfile: deps.repositories?.upsertUserProfile ?? upsertUserProfile,
     deleteStrategyForUser: deps.repositories?.deleteStrategyForUser ?? deleteStrategyForUser,
     findLatestStrategyByUid: deps.repositories?.findLatestStrategyByUid ?? findLatestStrategyByUid,
     findStrategyByIdForUser: deps.repositories?.findStrategyByIdForUser ?? findStrategyByIdForUser,
+    resolveStrategyByIdOrNameForUser: resolveStrategyFn,
+    setStrategyActiveForUser:
+      deps.repositories?.setStrategyActiveForUser ??
+      (async (
+        uid: string,
+        idOrName: string,
+        active: boolean,
+        options: { requirePaper?: boolean } = {}
+      ) => {
+        if (deps.repositories?.upsertStrategy && (deps.repositories?.findStrategyByIdForUser || deps.repositories?.listStrategiesByUid)) {
+          const resolved = await resolveStrategyFn(uid, idOrName);
+          if (!resolved) return null;
+          if (options.requirePaper && (resolved.executionMode === 'VAULT' || Boolean(resolved.vaultAddress))) {
+            throw new ForbiddenError('Forbidden: MCP tokens can only pause or resume PAPER strategies');
+          }
+          return deps.repositories.upsertStrategy(uid, { ...resolved, active });
+        }
+        return setStrategyActiveForUser(uid, idOrName, active, options);
+      }),
+    deactivateAllStrategiesForUser:
+      deps.repositories?.deactivateAllStrategiesForUser ??
+      (async (uid: string) => {
+        if (deps.repositories?.listStrategiesByUid && deps.repositories?.upsertStrategy) {
+          const all = await deps.repositories.listStrategiesByUid(uid);
+          const updated = [];
+          for (const s of all) {
+            if (s.active) {
+              updated.push(await deps.repositories.upsertStrategy(uid, { ...s, active: false }));
+            } else {
+              updated.push(s);
+            }
+          }
+          return updated;
+        }
+        return deactivateAllStrategiesForUser(uid);
+      }),
     getDefaultConfigForUser: deps.repositories?.getDefaultConfigForUser ?? getDefaultConfigForUser,
     listStrategiesByUid: deps.repositories?.listStrategiesByUid ?? listStrategiesByUid,
     upsertStrategy: deps.repositories?.upsertStrategy ?? upsertStrategy,
     cancelOrderForUser: deps.repositories?.cancelOrderForUser ?? cancelOrderForUser,
     listOpenOrdersByUid: deps.repositories?.listOpenOrdersByUid ?? listOpenOrdersByUid,
+    listAllOrdersByUid:
+      deps.repositories?.listAllOrdersByUid ??
+      (deps.repositories?.listOpenOrdersByUid
+        ? deps.repositories.listOpenOrdersByUid
+        : listAllOrdersByUid),
+    findOrderById: deps.repositories?.findOrderById ?? findOrderById,
     saveUserOrder: deps.repositories?.saveUserOrder ?? saveUserOrder,
     updateExistingOrderState:
       deps.repositories?.updateExistingOrderState ?? updateExistingOrderState,
@@ -117,15 +424,265 @@ export function createAgentRunnerApp(deps: AgentRunnerAppDeps): Express {
     listTradeEventsByUid: deps.repositories?.listTradeEventsByUid ?? listTradeEventsByUid,
     createMcpTokenForUser: deps.repositories?.createMcpTokenForUser ?? createMcpTokenForUser,
     listMcpTokensByUid: deps.repositories?.listMcpTokensByUid ?? listMcpTokensByUid,
-    revokeMcpTokenForUser: deps.repositories?.revokeMcpTokenForUser ?? revokeMcpTokenForUser
+    revokeMcpTokenForUser: deps.repositories?.revokeMcpTokenForUser ?? revokeMcpTokenForUser,
+    getOrCreatePaperPortfolio:
+      deps.repositories?.getOrCreatePaperPortfolio ?? getOrCreatePaperPortfolio,
+    executePaperTradeForUser:
+      deps.repositories?.executePaperTradeForUser ?? executePaperTradeForUser,
+    executePaperTradeWithVersion:
+      deps.repositories?.executePaperTradeWithVersion ?? executePaperTradeWithVersion,
+    restorePaperPortfolioState:
+      deps.repositories?.restorePaperPortfolioState ?? restorePaperPortfolioState,
+    resetPaperPortfolioForUser:
+      deps.repositories?.resetPaperPortfolioForUser ?? resetPaperPortfolioForUser,
+    createPaperPreview: deps.repositories?.createPaperPreview ?? createPaperPreview,
+    findPaperPreviewById: deps.repositories?.findPaperPreviewById ?? findPaperPreviewById,
+    consumePaperPreview: deps.repositories?.consumePaperPreview ?? consumePaperPreview,
+    unconsumePaperPreview: deps.repositories?.unconsumePaperPreview ?? unconsumePaperPreview,
+    claimOrLookupIdempotency:
+      deps.repositories?.claimOrLookupIdempotency ?? claimOrLookupIdempotency,
+    markIdempotencyCompleted:
+      deps.repositories?.markIdempotencyCompleted ?? markIdempotencyCompleted,
+    releaseIdempotencyClaim:
+      deps.repositories?.releaseIdempotencyClaim ?? releaseIdempotencyClaim,
+    saveOrderFills: deps.repositories?.saveOrderFills ?? saveOrderFills,
+    listFillsByUid: deps.repositories?.listFillsByUid ?? listFillsByUid,
+    listFillsForOrderOrCorrelation:
+      deps.repositories?.listFillsForOrderOrCorrelation ?? listFillsForOrderOrCorrelation,
+    createOrderbookPreview: deps.repositories?.createOrderbookPreview ?? createOrderbookPreview,
+    findOrderbookPreviewById:
+      deps.repositories?.findOrderbookPreviewById ?? findOrderbookPreviewById,
+    consumeOrderbookPreview:
+      deps.repositories?.consumeOrderbookPreview ?? consumeOrderbookPreview,
+    unconsumeOrderbookPreview:
+      deps.repositories?.unconsumeOrderbookPreview ?? unconsumeOrderbookPreview,
+    appendAuditEvent: deps.repositories?.appendAuditEvent ?? appendAuditEvent,
+    listAuditEventsByUid: deps.repositories?.listAuditEventsByUid ?? listAuditEventsByUid,
+    findAuditEventsByLookupId:
+      deps.repositories?.findAuditEventsByLookupId ?? findAuditEventsByLookupId
   };
 
+  async function tryAppendBestEffortAudit(input: AppendAuditEventInput): Promise<void> {
+    if (!hasCustomAuditAppender && !isMongoConfigured()) {
+      return;
+    }
+    try {
+      await repos.appendAuditEvent(input);
+    } catch (err) {
+      console.warn('[audit] failed to append audit event:', (err as Error).message);
+    }
+  }
+
+  async function buildAndPersistPaperPreview(params: {
+    uid: string;
+    symbol: string;
+    side: 'BUY' | 'SELL';
+    quantity: number;
+    correlationId: string;
+    actorType: AuditActorType;
+    mcpTokenId: string | null;
+    /** Override TTL in ms (defaults to previewTtlMs). Use for regenerated previews. */
+    ttlMsOverride?: number;
+  }): Promise<{
+    record: PaperPreviewRecord;
+    payload: Record<string, unknown>;
+  }> {
+    const quote = await quoteService.getQuote(params.symbol);
+    const portfolioBefore = await repos.getOrCreatePaperPortfolio(params.uid);
+    const { nextState, trade } = applyPaperTradeToState(portfolioBefore, {
+      symbol: quote.symbol,
+      side: params.side,
+      orderType: 'MARKET',
+      quantity: params.quantity,
+      price: quote.price,
+      source: params.actorType === 'MCP' ? 'MCP' : 'MANUAL'
+    });
+
+    const now = Date.now();
+    const previewId = generatePreviewId('pprv');
+    const posBefore = portfolioBefore.positions[quote.symbol] ?? null;
+    const posAfter = nextState.positions[quote.symbol] ?? null;
+
+    const record: PaperPreviewRecord = {
+      previewId,
+      firebaseUid: params.uid,
+      mode: 'PAPER',
+      symbol: quote.symbol,
+      side: params.side,
+      orderType: 'MARKET',
+      quantity: trade.quantity,
+      price: quote.price,
+      priceSource: quote.priceSource,
+      quoteTimestamp: quote.timestamp,
+      portfolioVersionBefore: portfolioBefore.version,
+      portfolioUpdatedAt: portfolioBefore.updatedAt,
+      cashBalanceBeforeUsd: portfolioBefore.cashBalanceUsd,
+      positionQtyBefore: posBefore?.quantity ?? 0,
+      correlationId: params.correlationId,
+      createdAt: now,
+      expiresAt: now + (params.ttlMsOverride ?? previewTtlMs),
+      consumedAt: null
+    };
+
+    await repos.createPaperPreview(record);
+
+    await repos.appendAuditEvent({
+      firebaseUid: params.uid,
+      correlationId: params.correlationId,
+      actorType: params.actorType,
+      mcpTokenId: params.mcpTokenId,
+      mode: 'PAPER',
+      eventType: 'PREVIEW',
+      status: 'PREVIEW',
+      outcome: 'PREVIEWED',
+      symbol: quote.symbol,
+      side: params.side,
+      quantity: trade.quantity,
+      price: quote.price,
+      priceSource: quote.priceSource,
+      previewId,
+      cashBeforeUsd: portfolioBefore.cashBalanceUsd,
+      cashAfterUsd: nextState.cashBalanceUsd,
+      positionBefore: posBefore
+        ? { quantity: posBefore.quantity, avgEntryPrice: posBefore.avgEntryPrice }
+        : null,
+      positionAfter: posAfter
+        ? { quantity: posAfter.quantity, avgEntryPrice: posAfter.avgEntryPrice }
+        : null,
+      verification: {
+        verified: true,
+        source: quote.priceSource,
+        details: 'Server-side live quote preview; zero portfolio mutation'
+      },
+      timestamp: now
+    });
+
+    const payload = {
+      previewId,
+      correlationId: params.correlationId,
+      mode: 'PAPER' as const,
+      symbol: quote.symbol,
+      side: params.side,
+      orderType: 'MARKET' as const,
+      quantity: trade.quantity,
+      price: quote.price,
+      priceSource: quote.priceSource,
+      quoteTimestamp: quote.timestamp,
+      estimatedNotionalUsd: trade.notionalUsd,
+      cashBeforeUsd: portfolioBefore.cashBalanceUsd,
+      cashAfterUsd: nextState.cashBalanceUsd,
+      positionBefore: posBefore,
+      positionAfter: posAfter,
+      portfolioVersionBefore: portfolioBefore.version,
+      portfolioUpdatedAt: portfolioBefore.updatedAt,
+      expiresAt: record.expiresAt,
+      expiresInMs: params.ttlMsOverride ?? previewTtlMs
+    };
+
+    return { record, payload };
+  }
+
+  async function buildAndPersistOrderbookPreview(params: {
+    uid: string;
+    symbol: string;
+    side: 'BUY' | 'SELL';
+    type: 'LIMIT' | 'MARKET';
+    price?: number;
+    quantity: number;
+    correlationId: string;
+    actorType: AuditActorType;
+    mcpTokenId: string | null;
+    ttlMsOverride?: number;
+  }): Promise<{
+    record: OrderbookPreviewRecord;
+    payload: Record<string, unknown>;
+  }> {
+    const estimation = matchingEngine.previewOrder({
+      symbol: params.symbol,
+      side: params.side,
+      type: params.type,
+      price: params.price,
+      quantity: params.quantity
+    });
+
+    const now = Date.now();
+    const previewId = generatePreviewId('obprv');
+    const record: OrderbookPreviewRecord = {
+      previewId,
+      firebaseUid: params.uid,
+      mode: 'LOCAL_BOOK',
+      symbol: 'ETH/USDC',
+      side: estimation.side,
+      type: estimation.type,
+      price: estimation.price,
+      quantity: estimation.quantity,
+      estimatedFilledQuantity: estimation.estimatedFilledQuantity,
+      estimatedRestingQuantity: estimation.estimatedRestingQuantity,
+      estimatedCancelledRemainder: estimation.estimatedCancelledRemainder,
+      estimatedAvgFillPrice: estimation.estimatedAvgFillPrice,
+      estimatedNotionalUsd: estimation.estimatedNotionalUsd,
+      bookLastPrice: estimation.bookLastPrice,
+      correlationId: params.correlationId,
+      createdAt: now,
+      expiresAt: now + (params.ttlMsOverride ?? orderbookPreviewTtlMs),
+      consumedAt: null
+    };
+
+    await repos.createOrderbookPreview(record);
+
+    await repos.appendAuditEvent({
+      firebaseUid: params.uid,
+      correlationId: params.correlationId,
+      actorType: params.actorType,
+      mcpTokenId: params.mcpTokenId,
+      mode: 'LOCAL_BOOK',
+      eventType: 'PREVIEW',
+      status: 'PREVIEW',
+      outcome: 'PREVIEWED',
+      symbol: 'ETH/USDC',
+      side: estimation.side,
+      quantity: estimation.quantity,
+      price: estimation.price,
+      priceSource: 'local_book',
+      previewId,
+      verification: {
+        verified: true,
+        source: 'MatchingEngine',
+        details: 'Local order book dry-run preview; zero book mutation'
+      },
+      timestamp: now
+    });
+
+    const payload = {
+      previewId,
+      correlationId: params.correlationId,
+      mode: 'LOCAL_BOOK' as const,
+      ...estimation,
+      expiresAt: record.expiresAt,
+      expiresInMs: params.ttlMsOverride ?? orderbookPreviewTtlMs
+    };
+
+    return { record, payload };
+  }
+
   const requireFirebaseAuth = createRequireFirebaseAuth(authDeps);
-  const requireStrategiesReadAuth = createRequireFirebaseOrMcpReadAuth(
-    'read:strategies',
+  const requireStrategiesReadAuth = createRequireFirebaseOrMcpAuth('read:strategies', authDeps);
+  const requireStrategiesWriteAuth = createRequireFirebaseOrMcpAuth('write:strategies', authDeps);
+  const requireStrategyDraftAuth = createRequireFirebaseOrMcpAnyAuth(
+    ['read:strategies', 'write:strategies'],
     authDeps
   );
-  const requireOrdersReadAuth = createRequireFirebaseOrMcpReadAuth('read:orders', authDeps);
+  const requireOrdersReadAuth = createRequireFirebaseOrMcpAuth('read:orders', authDeps);
+  const requireOrdersWriteAuth = createRequireFirebaseOrMcpAuth('write:orders', authDeps);
+  const requireOrderbookDepthAuth = createRequireFirebaseOrMcpAnyAuth(
+    ['read:market', 'read:orders'],
+    authDeps
+  );
+  const requireMarketReadAuth = createRequireFirebaseOrMcpAuth('read:market', authDeps);
+  const requirePortfolioReadAuth = createRequireFirebaseOrMcpAuth('read:portfolio', authDeps);
+  const requirePaperWriteAuth = createRequireFirebaseOrMcpAuth('write:paper', authDeps);
+  const requireAuditReadAuth = createRequireFirebaseOrMcpAuth('read:audit', authDeps);
+
   const aiDraftGenerator = deps.aiDraftGenerator ?? createStrategyDraftGenerator();
 
   const app = express();
@@ -137,7 +694,7 @@ export function createAgentRunnerApp(deps: AgentRunnerAppDeps): Express {
     next();
   });
 
-  // Public health check only (no user data or protected state)
+  // Public health check only
   app.get('/api/health', (_req, res) => {
     res.json({ status: 'ok' });
   });
@@ -151,9 +708,9 @@ export function createAgentRunnerApp(deps: AgentRunnerAppDeps): Express {
   app.post('/api/auth/session', requireFirebaseAuth, async (req, res) => {
     try {
       const user = await repos.upsertUserProfile(req.auth!);
-      const latestStrategy = await repos.findLatestStrategyByUid(req.auth!.uid);
-      if (latestStrategy) {
-        ruleEngine.setUserConfig(req.auth!.uid, latestStrategy);
+      const strategies = await repos.listStrategiesByUid(req.auth!.uid);
+      for (const s of strategies) {
+        ruleEngine.setUserConfig(req.auth!.uid, s);
       }
       res.json({ user });
     } catch (err) {
@@ -161,7 +718,7 @@ export function createAgentRunnerApp(deps: AgentRunnerAppDeps): Express {
     }
   });
 
-  // --- Read-Only MCP Connection Token Management (Firebase session required) ---
+  // --- Scoped MCP Connection Token Management (strictly Firebase-only) ---
   app.get('/api/mcp/tokens', requireFirebaseAuth, async (req, res) => {
     try {
       const tokens = await repos.listMcpTokensByUid(req.auth!.uid);
@@ -178,11 +735,10 @@ export function createAgentRunnerApp(deps: AgentRunnerAppDeps): Express {
         const validRequested =
           Array.isArray(requestedPerms) &&
           requestedPerms.length > 0 &&
-          requestedPerms.every((p) => (MCP_READ_PERMISSIONS as readonly string[]).includes(p));
+          requestedPerms.every((p) => (ALL_MCP_PERMISSIONS as readonly string[]).includes(p));
         if (!validRequested) {
           res.status(400).json({
-            error:
-              'Read-only MCP tokens only support permissions: read:strategies, read:orders'
+            error: `permissions must be a non-empty array of valid MCP permissions: ${ALL_MCP_PERMISSIONS.join(', ')}`
           });
           return;
         }
@@ -190,7 +746,8 @@ export function createAgentRunnerApp(deps: AgentRunnerAppDeps): Express {
 
       const created = await repos.createMcpTokenForUser(req.auth!.uid, {
         label: req.body?.label,
-        ttlDays: req.body?.ttlDays
+        ttlDays: req.body?.ttlDays,
+        ...(requestedPerms !== undefined ? { permissions: requestedPerms } : {})
       });
 
       res.status(201).json({
@@ -233,26 +790,29 @@ export function createAgentRunnerApp(deps: AgentRunnerAppDeps): Express {
   app.get('/api/status', requireFirebaseAuth, async (req, res) => {
     try {
       const uid = req.auth!.uid;
-      const saved = await repos.findLatestStrategyByUid(uid);
-      if (saved) {
-        ruleEngine.setUserConfig(uid, saved);
+      const savedList = await repos.listStrategiesByUid(uid);
+      for (const s of savedList) {
+        ruleEngine.setUserConfig(uid, s);
       }
+      const saved = savedList[0] ?? null;
       const config = saved || ruleEngine.getUserConfig(uid) || repos.getDefaultConfigForUser(uid);
-      const vaultState = await contractClient.getVaultState();
+      const userVaultAddr =
+        config.executionMode === 'VAULT' && config.vaultAddress ? config.vaultAddress : undefined;
+      const vaultState = await contractClient.getVaultState(userVaultAddr);
 
       res.json({
         status: 'online',
         currentPrice: priceFeed.getCurrentPrice(),
         config,
         vault: vaultState,
-        vaultAddress: contractClient.vaultAddress
+        vaultAddress: userVaultAddr ?? contractClient.vaultAddress
       });
     } catch (err) {
       handleRepositoryError(res, err, 'Failed to load status');
     }
   });
 
-  // List user's saved strategies (Firebase session OR read-only MCP token)
+  // --- Multi-strategy Management (Firebase + scoped MCP tokens) ---
   app.get('/api/strategies', requireStrategiesReadAuth, async (req, res) => {
     try {
       const strategies = await repos.listStrategiesByUid(req.auth!.uid);
@@ -262,10 +822,9 @@ export function createAgentRunnerApp(deps: AgentRunnerAppDeps): Express {
     }
   });
 
-  // Get a single strategy by ID with ownership verification
-  app.get('/api/strategies/:id', requireFirebaseAuth, async (req, res) => {
+  app.get('/api/strategies/:id', requireStrategiesReadAuth, async (req, res) => {
     try {
-      const strategy = await repos.findStrategyByIdForUser(req.auth!.uid, req.params.id);
+      const strategy = await repos.resolveStrategyByIdOrNameForUser(req.auth!.uid, req.params.id);
       if (!strategy) {
         res.status(404).json({ error: 'Strategy not found' });
         return;
@@ -276,31 +835,194 @@ export function createAgentRunnerApp(deps: AgentRunnerAppDeps): Express {
     }
   });
 
-  // Delete a single strategy by ID with ownership verification
-  app.delete('/api/strategies/:id', requireFirebaseAuth, async (req, res) => {
+  app.post('/api/strategies', requireStrategiesWriteAuth, async (req, res) => {
     try {
-      const deleted = await repos.deleteStrategyForUser(req.auth!.uid, req.params.id);
+      const uid = req.auth!.uid;
+      const isMcp = req.auth!.authType === 'mcp_token';
+      const validated = validateNewStrategyBody(req.body || {}, isMcp);
+
+      if (isMcp && validated.id) {
+        const existing = await repos.findStrategyByIdForUser(uid, validated.id);
+        if (existing && (existing.executionMode === 'VAULT' || Boolean(existing.vaultAddress))) {
+          throw new ForbiddenError('Forbidden: MCP tokens cannot overwrite VAULT strategies');
+        }
+      }
+
+      const saved = await repos.upsertStrategy(uid, validated, {
+        generateIdIfMissing: true,
+        forcePaperMode: isMcp || validated.executionMode === 'PAPER'
+      });
+
+      ruleEngine.setUserConfig(uid, saved);
+      if (saved.executionMode === 'VAULT' && saved.vaultAddress) {
+        eventListener.watchVaultForUser(uid, saved.vaultAddress);
+      }
+      eventListener.broadcastToUser(uid, 'CONFIG_UPDATED', saved);
+
+      const { actorType, mcpTokenId } = resolveActor(req);
+      await tryAppendBestEffortAudit({
+        firebaseUid: uid,
+        correlationId: generateCorrelationId(),
+        actorType,
+        mcpTokenId,
+        mode: saved.executionMode === 'VAULT' ? 'VAULT' : 'PAPER',
+        eventType: 'STRATEGY_SAVE',
+        status: saved.active ? 'ACTIVE' : 'PAUSED',
+        outcome: 'CONFIGURED',
+        symbol: saved.assetPair,
+        side: saved.action,
+        quantity: saved.tradeAmount,
+        price: saved.trigger.targetPrice,
+        strategyId: saved.id,
+        reason: `Strategy "${saved.name}" saved (${saved.executionMode}, active=${saved.active})`
+      });
+
+      res.status(201).json({ success: true, strategy: saved });
+    } catch (err) {
+      handleRepositoryError(res, err, 'Failed to save strategy');
+    }
+  });
+
+  app.post('/api/strategies/:id/pause', requireStrategiesWriteAuth, async (req, res) => {
+    try {
+      const uid = req.auth!.uid;
+      const isMcp = req.auth!.authType === 'mcp_token';
+      const updated = await repos.setStrategyActiveForUser(uid, req.params.id, false, {
+        requirePaper: isMcp
+      });
+      if (!updated) {
+        res.status(404).json({ error: 'Strategy not found' });
+        return;
+      }
+
+      ruleEngine.setUserConfig(uid, updated);
+      eventListener.broadcastToUser(uid, 'CONFIG_UPDATED', updated);
+
+      const { actorType, mcpTokenId } = resolveActor(req);
+      await tryAppendBestEffortAudit({
+        firebaseUid: uid,
+        correlationId: generateCorrelationId(),
+        actorType,
+        mcpTokenId,
+        mode: updated.executionMode === 'VAULT' ? 'VAULT' : 'PAPER',
+        eventType: 'STRATEGY_PAUSE',
+        status: 'PAUSED',
+        outcome: 'PAUSED',
+        symbol: updated.assetPair,
+        strategyId: updated.id,
+        reason: `Strategy "${updated.name}" paused`
+      });
+
+      res.json({ success: true, strategy: updated });
+    } catch (err) {
+      handleRepositoryError(res, err, 'Failed to pause strategy');
+    }
+  });
+
+  app.post('/api/strategies/:id/resume', requireStrategiesWriteAuth, async (req, res) => {
+    try {
+      const uid = req.auth!.uid;
+      const isMcp = req.auth!.authType === 'mcp_token';
+      const updated = await repos.setStrategyActiveForUser(uid, req.params.id, true, {
+        requirePaper: isMcp
+      });
+      if (!updated) {
+        res.status(404).json({ error: 'Strategy not found' });
+        return;
+      }
+
+      ruleEngine.setUserConfig(uid, updated);
+      eventListener.broadcastToUser(uid, 'CONFIG_UPDATED', updated);
+
+      const { actorType, mcpTokenId } = resolveActor(req);
+      await tryAppendBestEffortAudit({
+        firebaseUid: uid,
+        correlationId: generateCorrelationId(),
+        actorType,
+        mcpTokenId,
+        mode: updated.executionMode === 'VAULT' ? 'VAULT' : 'PAPER',
+        eventType: 'STRATEGY_RESUME',
+        status: 'ACTIVE',
+        outcome: 'RESUMED',
+        symbol: updated.assetPair,
+        strategyId: updated.id,
+        reason: `Strategy "${updated.name}" resumed`
+      });
+
+      res.json({ success: true, strategy: updated });
+    } catch (err) {
+      handleRepositoryError(res, err, 'Failed to resume strategy');
+    }
+  });
+
+  app.delete('/api/strategies/:id', requireStrategiesWriteAuth, async (req, res) => {
+    try {
+      const uid = req.auth!.uid;
+      const isMcp = req.auth!.authType === 'mcp_token';
+      const resolved = await repos.resolveStrategyByIdOrNameForUser(uid, req.params.id);
+      if (!resolved) {
+        res.status(404).json({ error: 'Strategy not found' });
+        return;
+      }
+      if (isMcp && (resolved.executionMode === 'VAULT' || Boolean(resolved.vaultAddress))) {
+        throw new ForbiddenError('Forbidden: MCP tokens can only delete PAPER strategies');
+      }
+
+      const deleted = await repos.deleteStrategyForUser(uid, resolved.id);
       if (!deleted) {
         res.status(404).json({ error: 'Strategy not found' });
         return;
       }
-      res.json({ success: true });
+      ruleEngine.removeStrategy(uid, resolved.id);
+
+      const { actorType, mcpTokenId } = resolveActor(req);
+      await tryAppendBestEffortAudit({
+        firebaseUid: uid,
+        correlationId: generateCorrelationId(),
+        actorType,
+        mcpTokenId,
+        mode: resolved.executionMode === 'VAULT' ? 'VAULT' : 'PAPER',
+        eventType: 'STRATEGY_DELETE',
+        status: 'DELETED',
+        outcome: 'DELETED',
+        symbol: resolved.assetPair,
+        strategyId: resolved.id,
+        reason: `Strategy "${resolved.name}" deleted`
+      });
+
+      res.json({ success: true, deletedId: resolved.id });
     } catch (err) {
       handleRepositoryError(res, err, 'Failed to delete strategy');
     }
   });
 
-  // Update & persist Rule Configuration to MongoDB Atlas
+  // Legacy Web UI Rule Configuration endpoint (Firebase-only)
   app.post('/api/config', requireFirebaseAuth, async (req, res) => {
     try {
       const uid = req.auth!.uid;
-      const saved = await repos.upsertStrategy(uid, req.body);
+      const incoming = req.body || {};
+      const saved = await repos.upsertStrategy(uid, incoming, {
+        forcePaperMode: incoming.executionMode === 'PAPER'
+      });
       ruleEngine.setUserConfig(uid, saved);
-      if (saved.vaultAddress) {
-        eventListener.setActiveVaultOwnerUid(uid);
-        eventListener.startContractWatcher();
+      if (saved.executionMode === 'VAULT' && saved.vaultAddress) {
+        eventListener.watchVaultForUser(uid, saved.vaultAddress);
       }
       eventListener.broadcastToUser(uid, 'CONFIG_UPDATED', saved);
+      await tryAppendBestEffortAudit({
+        firebaseUid: uid,
+        correlationId: generateCorrelationId(),
+        actorType: 'WEB',
+        mode: saved.executionMode === 'VAULT' ? 'VAULT' : 'PAPER',
+        eventType: 'STRATEGY_SAVE',
+        status: saved.active ? 'ACTIVE' : 'PAUSED',
+        outcome: 'CONFIGURED',
+        symbol: saved.assetPair,
+        side: saved.action,
+        quantity: saved.tradeAmount,
+        price: saved.trigger.targetPrice,
+        strategyId: saved.id
+      });
       res.json({ success: true, config: saved });
     } catch (err) {
       handleRepositoryError(res, err, 'Failed to save strategy configuration');
@@ -308,9 +1030,12 @@ export function createAgentRunnerApp(deps: AgentRunnerAppDeps): Express {
   });
 
   // Preview-only AI Strategy Draft via AMD Token Lab (never persists, activates, or trades)
-  app.post('/api/ai/strategy-draft', requireFirebaseAuth, async (req, res) => {
+  app.post('/api/ai/strategy-draft', requireStrategyDraftAuth, async (req, res) => {
     try {
       const result = await aiDraftGenerator(req.body);
+      if (result.draft) {
+        result.draft.active = false;
+      }
       res.json(result);
     } catch (err) {
       if (err instanceof AmdTokenLabError) {
@@ -333,32 +1058,496 @@ export function createAgentRunnerApp(deps: AgentRunnerAppDeps): Express {
     }
   });
 
-  // --- Paper Trading Portfolio ($100,000 USD starting balance) & Gemma AI Trade Agent ---
-  app.get('/api/paper/portfolio', requireFirebaseAuth, async (req, res) => {
+  // --- Live Server-Side Market Quote (Firebase OR MCP read:market) ---
+  app.get('/api/market/quote', requireMarketReadAuth, async (req, res) => {
     try {
-      const portfolio = await getOrCreatePaperPortfolio(req.auth!.uid);
-      res.json({ portfolio });
+      const rawSymbol = typeof req.query.symbol === 'string' && req.query.symbol.trim()
+        ? req.query.symbol
+        : 'ETH/USDC';
+      const quote = await quoteService.getQuote(rawSymbol);
+      res.json(quote);
+    } catch (err) {
+      handleRepositoryError(res, err, 'Failed to fetch live market quote');
+    }
+  });
+
+  // --- Paper Trading Portfolio, Preview & Idempotent Execution ---
+  app.get('/api/paper/portfolio', requirePortfolioReadAuth, async (req, res) => {
+    try {
+      const portfolio = await repos.getOrCreatePaperPortfolio(req.auth!.uid);
+      const summary = await buildPaperPortfolioSummary(portfolio, quoteService);
+      res.json({ portfolio, summary });
     } catch (err) {
       handleRepositoryError(res, err, 'Failed to load paper trading portfolio');
     }
   });
 
+  app.post('/api/paper/preview', requirePortfolioReadAuth, async (req, res) => {
+    try {
+      const uid = req.auth!.uid;
+      const body = req.body || {};
+      const orderTypeRaw = body.orderType !== undefined ? String(body.orderType).toUpperCase() : 'MARKET';
+      if (orderTypeRaw === 'LIMIT') {
+        res.status(400).json({
+          error: 'LIMIT orders are not supported in paper mode; only MARKET orders are supported.',
+          code: 'UNSUPPORTED_ORDER_TYPE'
+        });
+        return;
+      }
+      if (orderTypeRaw !== 'MARKET') {
+        res.status(400).json({
+          error: `Unsupported orderType: ${body.orderType}. Expected MARKET.`,
+          code: 'UNSUPPORTED_ORDER_TYPE'
+        });
+        return;
+      }
+
+      if (!body.symbol || typeof body.symbol !== 'string') {
+        res.status(400).json({ error: 'symbol is required' });
+        return;
+      }
+      const normalizedSymbol = normalizeQuoteSymbol(body.symbol);
+      const closePosition = body.closePosition === true;
+      let resolvedSide: 'BUY' | 'SELL';
+      let resolvedQty: number;
+
+      if (closePosition) {
+        const currentPortfolio = await repos.getOrCreatePaperPortfolio(uid);
+        const pos = currentPortfolio.positions[normalizedSymbol];
+        if (!pos || Math.abs(pos.quantity) < 1e-8) {
+          res.status(404).json({ error: `No open position for ${normalizedSymbol}` });
+          return;
+        }
+        const closeSide: 'BUY' | 'SELL' = pos.quantity > 0 ? 'SELL' : 'BUY';
+        if (body.side !== undefined && body.side !== closeSide) {
+          res.status(400).json({
+            error: `closePosition requires side=${closeSide} to close existing ${pos.quantity > 0 ? 'LONG' : 'SHORT'} ${normalizedSymbol} position`
+          });
+          return;
+        }
+        resolvedSide = closeSide;
+        if (body.quantity !== undefined) {
+          const requestedQty = Number(body.quantity);
+          if (!Number.isFinite(requestedQty) || requestedQty <= 0 || requestedQty > Math.abs(pos.quantity) + 1e-6) {
+            res.status(400).json({
+              error: `quantity must be > 0 and <= open position size (${Math.abs(pos.quantity)})`
+            });
+            return;
+          }
+          resolvedQty = requestedQty;
+        } else {
+          resolvedQty = Math.abs(pos.quantity);
+        }
+      } else {
+        if (body.side !== 'BUY' && body.side !== 'SELL') {
+          res.status(400).json({ error: 'side must be BUY or SELL' });
+          return;
+        }
+        resolvedSide = body.side;
+        resolvedQty = Number(body.quantity);
+        if (!Number.isFinite(resolvedQty) || resolvedQty <= 0) {
+          res.status(400).json({ error: 'quantity must be a positive number' });
+          return;
+        }
+      }
+
+      const { actorType, mcpTokenId } = resolveActor(req);
+      const correlationId = generateCorrelationId();
+      const { payload } = await buildAndPersistPaperPreview({
+        uid,
+        symbol: normalizedSymbol,
+        side: resolvedSide,
+        quantity: resolvedQty,
+        correlationId,
+        actorType,
+        mcpTokenId
+      });
+
+      res.json(payload);
+    } catch (err) {
+      handleRepositoryError(res, err, 'Failed to preview paper order');
+    }
+  });
+
+  app.post('/api/paper/execute', requirePaperWriteAuth, async (req, res) => {
+    const uid = req.auth!.uid;
+    const body = req.body || {};
+
+    // Reject unpreviewed raw order fields or model-supplied confirmed:true bypasses
+    const forbiddenFields = [
+      'symbol',
+      'side',
+      'quantity',
+      'price',
+      'orderType',
+      'confirmed',
+      'closePosition'
+    ];
+    const presentForbidden = forbiddenFields.filter((f) => body[f] !== undefined);
+    if (presentForbidden.length > 0) {
+      res.status(400).json({
+        error: `POST /api/paper/execute accepts only previewId and idempotencyKey; unpreviewed fields (${presentForbidden.join(', ')}) are not permitted.`,
+        code: 'RAW_ORDER_FIELDS_NOT_ALLOWED'
+      });
+      return;
+    }
+
+    const previewId = typeof body.previewId === 'string' ? body.previewId.trim() : '';
+    const idempotencyKey =
+      typeof body.idempotencyKey === 'string' ? body.idempotencyKey.trim() : '';
+    if (!previewId || !idempotencyKey) {
+      res.status(400).json({
+        error: 'previewId and idempotencyKey are required',
+        code: 'MISSING_PREVIEW_OR_IDEMPOTENCY'
+      });
+      return;
+    }
+    if (idempotencyKey.length > 128) {
+      res.status(400).json({ error: 'idempotencyKey must be 128 characters or fewer' });
+      return;
+    }
+
+    const { actorType, mcpTokenId } = resolveActor(req);
+
+    try {
+      const claim = await repos.claimOrLookupIdempotency(
+        uid,
+        'paper_execute',
+        idempotencyKey,
+        previewId
+      );
+
+      if (claim.state === 'REPLAY') {
+        const storedBody = claim.record.responseBody ?? {};
+        res.status(claim.record.responseStatus || 200).json({
+          ...storedBody,
+          idempotentReplay: true
+        });
+        return;
+      }
+
+      if (claim.state === 'CONFLICT') {
+        res.status(409).json({
+          error: 'idempotencyKey was already completed for a different previewId',
+          code: 'IDEMPOTENCY_CONFLICT'
+        });
+        return;
+      }
+
+      if (claim.state === 'IN_PROGRESS') {
+        res.status(409).json({
+          error: 'Paper trade execution for this idempotencyKey is already in progress',
+          code: 'IDEMPOTENCY_IN_PROGRESS'
+        });
+        return;
+      }
+
+      let claimReleased = false;
+      const releaseClaimSafely = async () => {
+        if (!claimReleased) {
+          claimReleased = true;
+          await repos.releaseIdempotencyClaim(uid, 'paper_execute', idempotencyKey);
+        }
+      };
+
+      try {
+        const preview = await repos.findPaperPreviewById(previewId);
+        if (!preview) {
+          await releaseClaimSafely();
+          res.status(404).json({ error: 'Preview not found', code: 'PREVIEW_NOT_FOUND' });
+          return;
+        }
+        if (preview.firebaseUid !== uid) {
+          await releaseClaimSafely();
+          res.status(403).json({ error: 'Forbidden: preview belongs to another user' });
+          return;
+        }
+        if (preview.consumedAt !== null) {
+          await releaseClaimSafely();
+          res.status(409).json({
+            error: 'Preview has already been consumed',
+            code: 'PREVIEW_ALREADY_CONSUMED'
+          });
+          return;
+        }
+
+        const currentPortfolio = await repos.getOrCreatePaperPortfolio(uid);
+        const freshQuote = await quoteService.getQuote(preview.symbol);
+
+        const now = Date.now();
+        const isExpired = preview.expiresAt <= now;
+        const currentPosQty = currentPortfolio.positions[preview.symbol]?.quantity ?? 0;
+        const portfolioChanged =
+          currentPortfolio.version !== preview.portfolioVersionBefore ||
+          currentPortfolio.updatedAt !== preview.portfolioUpdatedAt ||
+          Math.abs(currentPortfolio.cashBalanceUsd - preview.cashBalanceBeforeUsd) > 1e-4 ||
+          Math.abs(currentPosQty - preview.positionQtyBefore) > 1e-6;
+        const driftRatio = Math.abs(freshQuote.price - preview.price) / preview.price;
+        const priceDrifted = driftRatio > 0.01;
+
+        if (isExpired || portfolioChanged || priceDrifted) {
+          const reasons: string[] = [];
+          if (isExpired) reasons.push('preview expired');
+          if (portfolioChanged) reasons.push('portfolio state changed since preview');
+          if (priceDrifted) {
+            reasons.push(
+              `market quote moved ${(driftRatio * 100).toFixed(2)}% from $${preview.price} to $${freshQuote.price} (> 1% tolerance)`
+            );
+          }
+          const reason = `Preview invalidated: ${reasons.join('; ')}`;
+
+          // Invalidate the superseded preview immediately so a later price revert cannot resurrect it
+          await repos.consumePaperPreview(preview.previewId, uid, now).catch(() => {});
+
+          let freshPreview: Record<string, unknown> | null = null;
+          let freshPreviewError: string | undefined;
+          try {
+            const regenerated = await buildAndPersistPaperPreview({
+              uid,
+              symbol: preview.symbol,
+              side: preview.side,
+              quantity: preview.quantity,
+              correlationId: preview.correlationId,
+              actorType,
+              mcpTokenId,
+              // Fresh previews generated during invalidation must be long enough
+              // for the client to act on, regardless of test override TTL.
+              ttlMsOverride: Math.max(previewTtlMs, 5_000)
+            });
+            freshPreview = regenerated.payload;
+          } catch (regenErr) {
+            freshPreviewError = (regenErr as Error).message;
+          }
+
+          await repos.appendAuditEvent({
+            firebaseUid: uid,
+            correlationId: preview.correlationId,
+            actorType,
+            mcpTokenId,
+            mode: 'PAPER',
+            eventType: 'EXECUTE_INVALIDATED',
+            status: 'REJECTED',
+            outcome: 'INVALIDATED',
+            symbol: preview.symbol,
+            side: preview.side,
+            quantity: preview.quantity,
+            price: freshQuote.price,
+            priceSource: freshQuote.priceSource,
+            previewId: preview.previewId,
+            reason
+          });
+
+          await releaseClaimSafely();
+          res.status(409).json({
+            error: reason,
+            code: 'PREVIEW_INVALIDATED',
+            reason,
+            freshPreview,
+            ...(freshPreviewError ? { freshPreviewError } : {})
+          });
+          return;
+        }
+
+        const consumed = await repos.consumePaperPreview(preview.previewId, uid, now);
+        if (!consumed) {
+          await releaseClaimSafely();
+          res.status(409).json({
+            error: 'Preview has already been consumed',
+            code: 'PREVIEW_ALREADY_CONSUMED'
+          });
+          return;
+        }
+
+        let execResult;
+        try {
+          execResult = await repos.executePaperTradeWithVersion(
+            uid,
+            {
+              symbol: preview.symbol,
+              side: preview.side,
+              orderType: 'MARKET',
+              quantity: preview.quantity,
+              price: freshQuote.price,
+              source: actorType === 'MCP' ? 'MCP' : 'MANUAL',
+              correlationId: preview.correlationId,
+              previewId: preview.previewId,
+              priceSource: freshQuote.priceSource,
+              reasoning: `Confirmed paper preview ${preview.previewId}`
+            },
+            preview.portfolioVersionBefore
+          );
+        } catch (execErr) {
+          await repos.unconsumePaperPreview(preview.previewId, uid);
+          await repos.appendAuditEvent({
+            firebaseUid: uid,
+            correlationId: preview.correlationId,
+            actorType,
+            mcpTokenId,
+            mode: 'PAPER',
+            eventType: 'EXECUTE_FAILED',
+            status: 'REJECTED',
+            outcome: execErr instanceof PortfolioConflictError ? 'CONFLICT' : 'REJECTED',
+            symbol: preview.symbol,
+            side: preview.side,
+            quantity: preview.quantity,
+            price: freshQuote.price,
+            priceSource: freshQuote.priceSource,
+            previewId: preview.previewId,
+            reason: (execErr as Error).message
+          }).catch(() => {});
+          await releaseClaimSafely();
+          throw execErr;
+        }
+
+        const posBeforeObj = execResult.portfolioBefore.positions[preview.symbol] ?? null;
+        const posAfterObj = execResult.portfolio.positions[preview.symbol] ?? null;
+        const posBeforeSnap = posBeforeObj
+          ? { quantity: posBeforeObj.quantity, avgEntryPrice: posBeforeObj.avgEntryPrice }
+          : null;
+        const posAfterSnap = posAfterObj
+          ? { quantity: posAfterObj.quantity, avgEntryPrice: posAfterObj.avgEntryPrice }
+          : null;
+
+        try {
+          await repos.appendAuditEvent({
+            firebaseUid: uid,
+            correlationId: preview.correlationId,
+            actorType,
+            mcpTokenId,
+            mode: 'PAPER',
+            eventType: 'EXECUTE',
+            status: 'EXECUTED',
+            outcome: 'EXECUTED',
+            symbol: execResult.trade.symbol,
+            side: execResult.trade.side,
+            quantity: execResult.trade.quantity,
+            price: execResult.trade.price,
+            priceSource: freshQuote.priceSource,
+            tradeId: execResult.trade.id,
+            previewId: preview.previewId,
+            cashBeforeUsd: execResult.portfolioBefore.cashBalanceUsd,
+            cashAfterUsd: execResult.portfolio.cashBalanceUsd,
+            positionBefore: posBeforeSnap,
+            positionAfter: posAfterSnap,
+            reason: execResult.trade.reasoning,
+            verification: {
+              verified: true,
+              source: freshQuote.priceSource,
+              details: 'Confirmed server-side paper market fill'
+            },
+            timestamp: execResult.trade.timestamp
+          });
+        } catch (auditErr) {
+          await repos.restorePaperPortfolioState(
+            uid,
+            execResult.portfolioBefore,
+            execResult.portfolio.version
+          );
+          await repos.unconsumePaperPreview(preview.previewId, uid);
+          await releaseClaimSafely();
+          throw auditErr;
+        }
+
+        const responseBody: Record<string, unknown> = {
+          success: true,
+          mode: 'PAPER',
+          idempotentReplay: false,
+          previewId: preview.previewId,
+          correlationId: preview.correlationId,
+          price: freshQuote.price,
+          priceSource: freshQuote.priceSource,
+          quoteTimestamp: freshQuote.timestamp,
+          cashBeforeUsd: execResult.portfolioBefore.cashBalanceUsd,
+          cashAfterUsd: execResult.portfolio.cashBalanceUsd,
+          positionBefore: posBeforeSnap,
+          positionAfter: posAfterSnap,
+          portfolio: execResult.portfolio,
+          trade: execResult.trade
+        };
+
+        await repos.markIdempotencyCompleted(
+          uid,
+          'paper_execute',
+          idempotencyKey,
+          200,
+          responseBody
+        );
+
+        eventListener.broadcastToUser(uid, 'PAPER_PORTFOLIO_UPDATED', execResult.portfolio);
+        await eventListener
+          .pushEventForUser(uid, {
+            tradeId: execResult.trade.id,
+            timestamp: execResult.trade.timestamp,
+            status: 'EXECUTED',
+            asset: execResult.trade.symbol,
+            action: execResult.trade.side,
+            amount: execResult.trade.quantity,
+            price: execResult.trade.price,
+            reason: execResult.trade.reasoning || `Paper ${execResult.trade.side}`,
+            mode: 'PAPER',
+            correlationId: preview.correlationId
+          })
+          .catch(() => {});
+
+        res.json(responseBody);
+      } catch (innerErr) {
+        await releaseClaimSafely();
+        throw innerErr;
+      }
+    } catch (err) {
+      handleRepositoryError(res, err, 'Failed to execute paper order');
+    }
+  });
+
+  // Web UI paper trade endpoint (Firebase-only, rejects LIMIT orders)
   app.post('/api/paper/trade', requireFirebaseAuth, async (req, res) => {
     try {
       const uid = req.auth!.uid;
       const { symbol, side, orderType, quantity, price, source, aiModel, reasoning } = req.body || {};
       const resolvedSymbol = typeof symbol === 'string' && symbol.trim() ? symbol.trim() : 'ETH/USDC';
       const resolvedSide = side === 'SELL' ? 'SELL' : 'BUY';
+      const resolvedOrderType =
+        orderType !== undefined && String(orderType).toUpperCase() === 'LIMIT' ? 'LIMIT' : 'MARKET';
 
-      const { portfolio, trade } = await executePaperTradeForUser(uid, {
+      const correlationId = generateCorrelationId();
+      const { portfolioBefore, portfolio, trade } = await repos.executePaperTradeForUser(uid, {
         symbol: resolvedSymbol,
         side: resolvedSide,
-        orderType: orderType === 'LIMIT' ? 'LIMIT' : 'MARKET',
+        orderType: resolvedOrderType,
         quantity: Number(quantity),
         price: Number(price),
         source: source === 'AI_AGENT' || source === 'RULE_TRIGGER' ? source : 'MANUAL',
         aiModel: typeof aiModel === 'string' ? aiModel : undefined,
-        reasoning: typeof reasoning === 'string' ? reasoning : undefined
+        reasoning: typeof reasoning === 'string' ? reasoning : undefined,
+        correlationId
+      });
+
+      const posBefore = portfolioBefore.positions[trade.symbol] ?? null;
+      const posAfter = portfolio.positions[trade.symbol] ?? null;
+      await tryAppendBestEffortAudit({
+        firebaseUid: uid,
+        correlationId,
+        actorType: trade.source === 'AI_AGENT' ? 'AI_AGENT' : 'WEB',
+        mode: 'PAPER',
+        eventType: 'EXECUTE',
+        status: 'EXECUTED',
+        outcome: 'EXECUTED',
+        symbol: trade.symbol,
+        side: trade.side,
+        quantity: trade.quantity,
+        price: trade.price,
+        priceSource: 'manual',
+        tradeId: trade.id,
+        cashBeforeUsd: portfolioBefore.cashBalanceUsd,
+        cashAfterUsd: portfolio.cashBalanceUsd,
+        positionBefore: posBefore
+          ? { quantity: posBefore.quantity, avgEntryPrice: posBefore.avgEntryPrice }
+          : null,
+        positionAfter: posAfter
+          ? { quantity: posAfter.quantity, avgEntryPrice: posAfter.avgEntryPrice }
+          : null,
+        reason: trade.reasoning,
+        timestamp: trade.timestamp
       });
 
       eventListener.broadcastToUser(uid, 'PAPER_PORTFOLIO_UPDATED', portfolio);
@@ -370,7 +1559,9 @@ export function createAgentRunnerApp(deps: AgentRunnerAppDeps): Express {
         action: trade.side,
         amount: trade.quantity,
         price: trade.price,
-        reason: trade.reasoning || `Paper ${trade.side} (${trade.source})`
+        reason: trade.reasoning || `Paper ${trade.side} (${trade.source})`,
+        mode: 'PAPER',
+        correlationId
       });
 
       res.json({ success: true, portfolio, trade });
@@ -387,7 +1578,7 @@ export function createAgentRunnerApp(deps: AgentRunnerAppDeps): Express {
       if (!resolvedSymbol) {
         return res.status(400).json({ error: 'symbol is required' });
       }
-      const portfolioBefore = await getOrCreatePaperPortfolio(uid);
+      const portfolioBefore = await repos.getOrCreatePaperPortfolio(uid);
       const pos = portfolioBefore.positions[resolvedSymbol];
       if (!pos || Math.abs(pos.quantity) < 1e-8) {
         return res.status(404).json({ error: `No open position for ${resolvedSymbol}` });
@@ -395,14 +1586,43 @@ export function createAgentRunnerApp(deps: AgentRunnerAppDeps): Express {
 
       const closeSide: 'BUY' | 'SELL' = pos.quantity > 0 ? 'SELL' : 'BUY';
       const closePrice = Number(price) > 0 ? Number(price) : pos.avgEntryPrice;
-      const { portfolio, trade } = await executePaperTradeForUser(uid, {
+      const correlationId = generateCorrelationId();
+      const { portfolio, trade } = await repos.executePaperTradeForUser(uid, {
         symbol: resolvedSymbol,
         side: closeSide,
         orderType: 'MARKET',
         quantity: Math.abs(pos.quantity),
         price: closePrice,
         source: 'MANUAL',
-        reasoning: `Closed ${pos.quantity > 0 ? 'LONG' : 'SHORT'} position at $${closePrice}`
+        reasoning: `Closed ${pos.quantity > 0 ? 'LONG' : 'SHORT'} position at $${closePrice}`,
+        correlationId
+      });
+
+      await tryAppendBestEffortAudit({
+        firebaseUid: uid,
+        correlationId,
+        actorType: 'WEB',
+        mode: 'PAPER',
+        eventType: 'EXECUTE',
+        status: 'EXECUTED',
+        outcome: 'EXECUTED',
+        symbol: trade.symbol,
+        side: trade.side,
+        quantity: trade.quantity,
+        price: trade.price,
+        priceSource: 'manual',
+        tradeId: trade.id,
+        cashBeforeUsd: portfolioBefore.cashBalanceUsd,
+        cashAfterUsd: portfolio.cashBalanceUsd,
+        positionBefore: { quantity: pos.quantity, avgEntryPrice: pos.avgEntryPrice },
+        positionAfter: portfolio.positions[resolvedSymbol]
+          ? {
+              quantity: portfolio.positions[resolvedSymbol].quantity,
+              avgEntryPrice: portfolio.positions[resolvedSymbol].avgEntryPrice
+            }
+          : null,
+        reason: trade.reasoning,
+        timestamp: trade.timestamp
       });
 
       eventListener.broadcastToUser(uid, 'PAPER_PORTFOLIO_UPDATED', portfolio);
@@ -414,7 +1634,9 @@ export function createAgentRunnerApp(deps: AgentRunnerAppDeps): Express {
         action: trade.side,
         amount: trade.quantity,
         price: trade.price,
-        reason: trade.reasoning
+        reason: trade.reasoning,
+        mode: 'PAPER',
+        correlationId
       });
 
       res.json({ success: true, portfolio, trade });
@@ -426,7 +1648,20 @@ export function createAgentRunnerApp(deps: AgentRunnerAppDeps): Express {
   app.post('/api/paper/reset', requireFirebaseAuth, async (req, res) => {
     try {
       const uid = req.auth!.uid;
-      const portfolio = await resetPaperPortfolioForUser(uid);
+      const portfolioBefore = await repos.getOrCreatePaperPortfolio(uid);
+      const portfolio = await repos.resetPaperPortfolioForUser(uid);
+      await tryAppendBestEffortAudit({
+        firebaseUid: uid,
+        correlationId: generateCorrelationId(),
+        actorType: 'WEB',
+        mode: 'PAPER',
+        eventType: 'PAPER_RESET',
+        status: 'RESET',
+        outcome: 'RESET',
+        cashBeforeUsd: portfolioBefore.cashBalanceUsd,
+        cashAfterUsd: portfolio.cashBalanceUsd,
+        reason: 'Paper portfolio reset to $100,000 USD'
+      });
       eventListener.broadcastToUser(uid, 'PAPER_PORTFOLIO_UPDATED', portfolio);
       res.json({ success: true, portfolio });
     } catch (err) {
@@ -442,7 +1677,7 @@ export function createAgentRunnerApp(deps: AgentRunnerAppDeps): Express {
         return res.status(400).json({ error: 'Prompt instruction is required.' });
       }
 
-      const portfolioBefore = await getOrCreatePaperPortfolio(uid);
+      const portfolioBefore = await repos.getOrCreatePaperPortfolio(uid);
       const openSummary =
         Object.values(portfolioBefore.positions)
           .map(
@@ -482,7 +1717,12 @@ export function createAgentRunnerApp(deps: AgentRunnerAppDeps): Express {
 
       if (intent.orderMode === 'MARKET' || forceExecute === true) {
         const execPrice = livePrice > 0 ? livePrice : intent.targetPrice;
-        const { portfolio, trade } = await executePaperTradeForUser(uid, {
+        const correlationId = generateCorrelationId();
+        const {
+          portfolioBefore: latestBefore,
+          portfolio,
+          trade
+        } = await repos.executePaperTradeForUser(uid, {
           symbol: intent.symbol,
           side: intent.action,
           orderType: 'MARKET',
@@ -490,7 +1730,35 @@ export function createAgentRunnerApp(deps: AgentRunnerAppDeps): Express {
           price: execPrice,
           source: 'AI_AGENT',
           aiModel: intent.modelUsed,
-          reasoning: intent.reasoning
+          reasoning: intent.reasoning,
+          correlationId
+        });
+
+        const posBefore = latestBefore.positions[trade.symbol] ?? null;
+        const posAfter = portfolio.positions[trade.symbol] ?? null;
+        await tryAppendBestEffortAudit({
+          firebaseUid: uid,
+          correlationId,
+          actorType: 'AI_AGENT',
+          mode: 'PAPER',
+          eventType: 'EXECUTE',
+          status: 'EXECUTED',
+          outcome: 'EXECUTED',
+          symbol: trade.symbol,
+          side: trade.side,
+          quantity: trade.quantity,
+          price: trade.price,
+          tradeId: trade.id,
+          cashBeforeUsd: latestBefore.cashBalanceUsd,
+          cashAfterUsd: portfolio.cashBalanceUsd,
+          positionBefore: posBefore
+            ? { quantity: posBefore.quantity, avgEntryPrice: posBefore.avgEntryPrice }
+            : null,
+          positionAfter: posAfter
+            ? { quantity: posAfter.quantity, avgEntryPrice: posAfter.avgEntryPrice }
+            : null,
+          reason: `${intent.modelUsed}: ${intent.reasoning}`,
+          timestamp: trade.timestamp
         });
 
         eventListener.broadcastToUser(uid, 'PAPER_PORTFOLIO_UPDATED', portfolio);
@@ -502,7 +1770,9 @@ export function createAgentRunnerApp(deps: AgentRunnerAppDeps): Express {
           action: trade.side,
           amount: trade.quantity,
           price: trade.price,
-          reason: `${intent.modelUsed}: ${intent.reasoning}`
+          reason: `${intent.modelUsed}: ${intent.reasoning}`,
+          mode: 'PAPER',
+          correlationId
         });
 
         return res.json({
@@ -513,28 +1783,34 @@ export function createAgentRunnerApp(deps: AgentRunnerAppDeps): Express {
         });
       }
 
-      // Conditional LIMIT trigger armed for live market watch
-      const armedConfig = await repos.upsertStrategy(uid, {
-        id: `ai-paper-${unit.toLowerCase()}`,
-        name: `${unit} ${intent.action} @ $${intent.targetPrice}`,
-        assetPair: intent.symbol,
-        action: intent.action,
-        tradeAmount: intent.quantity,
-        trigger: {
-          asset: intent.symbol,
-          type: intent.triggerType,
-          targetPrice: intent.targetPrice
+      // Conditional trigger armed for live market watch (PAPER mode)
+      const armedConfig = await repos.upsertStrategy(
+        uid,
+        {
+          id: `ai-paper-${unit.toLowerCase()}`,
+          name: `${unit} ${intent.action} @ $${intent.targetPrice}`,
+          assetPair: intent.symbol,
+          action: intent.action,
+          tradeAmount: intent.quantity,
+          trigger: {
+            asset: intent.symbol,
+            type: intent.triggerType,
+            targetPrice: intent.targetPrice
+          },
+          spendingCap: {
+            maxPerTradeSpend: Math.max(intent.quantity * 2, 1),
+            maxTotalSpend: Math.max(intent.quantity * 10, 5),
+            currentTotalSpend: 0
+          },
+          approvalThreshold: {
+            thresholdAmount: Math.max(intent.quantity * 5, 2)
+          },
+          active: true,
+          executionMode: 'PAPER',
+          vaultAddress: ''
         },
-        spendingCap: {
-          maxPerTradeSpend: Math.max(intent.quantity * 2, 1),
-          maxTotalSpend: Math.max(intent.quantity * 10, 5),
-          currentTotalSpend: 0
-        },
-        approvalThreshold: {
-          thresholdAmount: Math.max(intent.quantity * 5, 2)
-        },
-        active: true
-      });
+        { forcePaperMode: true }
+      );
 
       ruleEngine.setUserConfig(uid, armedConfig);
       eventListener.broadcastToUser(uid, 'CONFIG_UPDATED', armedConfig);
@@ -550,7 +1826,7 @@ export function createAgentRunnerApp(deps: AgentRunnerAppDeps): Express {
     }
   });
 
-  // Price Nudge & Reset (authenticated simulation controls)
+  // Price Nudge & Reset (strictly Firebase-only simulation controls)
   app.post('/api/price/nudge', requireFirebaseAuth, (req, res) => {
     const delta = Number(req.body.delta) || -20;
     priceFeed.nudgePrice(delta);
@@ -581,7 +1857,7 @@ export function createAgentRunnerApp(deps: AgentRunnerAppDeps): Express {
     }
   });
 
-  // --- Backpack Exchange Endpoints (authenticated) ---
+  // --- Backpack Exchange Endpoints (strictly Firebase-only) ---
   app.get('/api/backpack/ticker', requireFirebaseAuth, async (req, res) => {
     try {
       const symbol = (req.query.symbol as string) || 'ETH_USDC';
@@ -635,12 +1911,337 @@ export function createAgentRunnerApp(deps: AgentRunnerAppDeps): Express {
     }
   });
 
-  // --- Order Book Endpoints (authenticated + MongoDB persisted) ---
-  app.get('/api/orderbook', requireFirebaseAuth, (_req, res) => {
-    const depth = matchingEngine.getDepth(10);
-    res.json(depth);
+  // --- Local Order Book Endpoints (ETH/USDC only, mode: 'LOCAL_BOOK') ---
+  app.get('/api/orderbook', requireOrderbookDepthAuth, (req, res) => {
+    try {
+      const rawSymbol = typeof req.query.symbol === 'string' ? req.query.symbol : undefined;
+      matchingEngine.assertSupportedSymbol(rawSymbol);
+      const depth = matchingEngine.getDepth(10);
+      res.json({
+        ...depth,
+        symbol: matchingEngine.symbol,
+        mode: 'LOCAL_BOOK'
+      });
+    } catch (err) {
+      handleRepositoryError(res, err, 'Unsupported local order book pair');
+    }
   });
 
+  app.post('/api/orderbook/preview', requireOrdersReadAuth, async (req, res) => {
+    try {
+      const uid = req.auth!.uid;
+      const body = req.body || {};
+      const symbol = normalizeLocalBookSymbol(
+        typeof body.symbol === 'string' ? body.symbol : undefined
+      );
+      const orderTypeRaw = String(body.type || body.orderType || 'LIMIT').toUpperCase();
+      if (orderTypeRaw !== 'LIMIT' && orderTypeRaw !== 'MARKET') {
+        res.status(400).json({ error: 'type must be LIMIT or MARKET' });
+        return;
+      }
+      if (body.side !== 'BUY' && body.side !== 'SELL') {
+        res.status(400).json({ error: 'side must be BUY or SELL' });
+        return;
+      }
+
+      const { actorType, mcpTokenId } = resolveActor(req);
+      const correlationId = generateCorrelationId();
+      const { payload } = await buildAndPersistOrderbookPreview({
+        uid,
+        symbol,
+        side: body.side,
+        type: orderTypeRaw,
+        price: body.price !== undefined ? Number(body.price) : undefined,
+        quantity: Number(body.quantity),
+        correlationId,
+        actorType,
+        mcpTokenId
+      });
+
+      res.json(payload);
+    } catch (err) {
+      handleRepositoryError(res, err, 'Failed to preview local order book order');
+    }
+  });
+
+  app.post('/api/orderbook/execute', requireOrdersWriteAuth, async (req, res) => {
+    const uid = req.auth!.uid;
+    const body = req.body || {};
+
+    const forbiddenFields = ['symbol', 'side', 'type', 'orderType', 'price', 'quantity', 'confirmed'];
+    const presentForbidden = forbiddenFields.filter((f) => body[f] !== undefined);
+    if (presentForbidden.length > 0) {
+      res.status(400).json({
+        error: `POST /api/orderbook/execute accepts only previewId and idempotencyKey; unpreviewed fields (${presentForbidden.join(', ')}) are not permitted.`,
+        code: 'RAW_ORDER_FIELDS_NOT_ALLOWED'
+      });
+      return;
+    }
+
+    const previewId = typeof body.previewId === 'string' ? body.previewId.trim() : '';
+    const idempotencyKey =
+      typeof body.idempotencyKey === 'string' ? body.idempotencyKey.trim() : '';
+    if (!previewId || !idempotencyKey) {
+      res.status(400).json({
+        error: 'previewId and idempotencyKey are required',
+        code: 'MISSING_PREVIEW_OR_IDEMPOTENCY'
+      });
+      return;
+    }
+
+    const { actorType, mcpTokenId } = resolveActor(req);
+
+    try {
+      const claim = await repos.claimOrLookupIdempotency(
+        uid,
+        'orderbook_execute',
+        idempotencyKey,
+        previewId
+      );
+
+      if (claim.state === 'REPLAY') {
+        res.status(claim.record.responseStatus || 200).json({
+          ...(claim.record.responseBody ?? {}),
+          idempotentReplay: true
+        });
+        return;
+      }
+      if (claim.state === 'CONFLICT') {
+        res.status(409).json({
+          error: 'idempotencyKey was already completed for a different previewId',
+          code: 'IDEMPOTENCY_CONFLICT'
+        });
+        return;
+      }
+      if (claim.state === 'IN_PROGRESS') {
+        res.status(409).json({
+          error: 'Order execution for this idempotencyKey is already in progress',
+          code: 'IDEMPOTENCY_IN_PROGRESS'
+        });
+        return;
+      }
+
+      let claimReleased = false;
+      const releaseClaimSafely = async () => {
+        if (!claimReleased) {
+          claimReleased = true;
+          await repos.releaseIdempotencyClaim(uid, 'orderbook_execute', idempotencyKey);
+        }
+      };
+
+      let createdOrderId: string | null = null;
+      try {
+        const preview = await repos.findOrderbookPreviewById(previewId);
+        if (!preview) {
+          await releaseClaimSafely();
+          res.status(404).json({ error: 'Orderbook preview not found', code: 'PREVIEW_NOT_FOUND' });
+          return;
+        }
+        if (preview.firebaseUid !== uid) {
+          await releaseClaimSafely();
+          res.status(403).json({ error: 'Forbidden: preview belongs to another user' });
+          return;
+        }
+        if (preview.consumedAt !== null) {
+          await releaseClaimSafely();
+          res.status(409).json({
+            error: 'Preview has already been consumed',
+            code: 'PREVIEW_ALREADY_CONSUMED'
+          });
+          return;
+        }
+
+        const now = Date.now();
+        if (preview.expiresAt <= now) {
+          await repos.consumeOrderbookPreview(preview.previewId, uid, now).catch(() => {});
+          const regenerated = await buildAndPersistOrderbookPreview({
+            uid,
+            symbol: preview.symbol,
+            side: preview.side,
+            type: preview.type,
+            price: preview.price,
+            quantity: preview.quantity,
+            correlationId: preview.correlationId,
+            actorType,
+            mcpTokenId,
+            ttlMsOverride: Math.max(orderbookPreviewTtlMs, 5_000)
+          });
+          await repos.appendAuditEvent({
+            firebaseUid: uid,
+            correlationId: preview.correlationId,
+            actorType,
+            mcpTokenId,
+            mode: 'LOCAL_BOOK',
+            eventType: 'EXECUTE_INVALIDATED',
+            status: 'REJECTED',
+            outcome: 'INVALIDATED',
+            symbol: preview.symbol,
+            side: preview.side,
+            quantity: preview.quantity,
+            price: preview.price,
+            priceSource: 'local_book',
+            previewId: preview.previewId,
+            reason: 'Local order book preview expired'
+          });
+          await releaseClaimSafely();
+          res.status(409).json({
+            error: 'Preview invalidated: local order book preview expired',
+            code: 'PREVIEW_INVALIDATED',
+            reason: 'preview expired',
+            freshPreview: regenerated.payload
+          });
+          return;
+        }
+
+        const consumed = await repos.consumeOrderbookPreview(preview.previewId, uid, now);
+        if (!consumed) {
+          await releaseClaimSafely();
+          res.status(409).json({
+            error: 'Preview has already been consumed',
+            code: 'PREVIEW_ALREADY_CONSUMED'
+          });
+          return;
+        }
+
+        const result = matchingEngine.createOrder({
+          userId: uid,
+          symbol: preview.symbol,
+          side: preview.side,
+          type: preview.type,
+          price: preview.type === 'LIMIT' ? preview.price : undefined,
+          quantity: preview.quantity
+        });
+        createdOrderId = result.order.id;
+
+        const persistedOrder = await repos.saveUserOrder(uid, result.order);
+
+        for (const fill of result.fills) {
+          const maker = matchingEngine.getOrderById(fill.makerOrderId);
+          if (maker && maker.userId !== 'market-maker') {
+            await repos.updateExistingOrderState(maker);
+          }
+        }
+
+        if (result.fills.length > 0) {
+          const fillRecords: OrderFillRecord[] = result.fills.map((f) => ({
+            tradeId: f.tradeId,
+            makerOrderId: f.makerOrderId,
+            takerOrderId: f.takerOrderId,
+            makerUid: f.makerUserId || 'market-maker',
+            takerUid: f.takerUserId || uid,
+            symbol: f.symbol || persistedOrder.symbol,
+            side: f.side,
+            price: f.price,
+            quantity: f.quantity,
+            timestamp: f.timestamp,
+            correlationId: preview.correlationId
+          }));
+          await repos.saveOrderFills(fillRecords);
+
+          const totalFilled = result.fills.reduce((sum, f) => sum + f.quantity, 0);
+          const lastFill = result.fills[result.fills.length - 1];
+          await eventListener
+            .pushEventForUser(uid, {
+              tradeId: lastFill.tradeId,
+              timestamp: lastFill.timestamp,
+              status: 'EXECUTED',
+              asset: persistedOrder.symbol,
+              action: persistedOrder.side,
+              amount: Number(totalFilled.toFixed(4)),
+              price: lastFill.price,
+              mode: 'LOCAL_BOOK',
+              correlationId: preview.correlationId
+            })
+            .catch(() => {});
+        }
+
+        await repos.appendAuditEvent({
+          firebaseUid: uid,
+          correlationId: preview.correlationId,
+          actorType,
+          mcpTokenId,
+          mode: 'LOCAL_BOOK',
+          eventType: 'ORDER_EXECUTE',
+          status: persistedOrder.status,
+          outcome: persistedOrder.status,
+          symbol: persistedOrder.symbol,
+          side: persistedOrder.side,
+          quantity: persistedOrder.quantity,
+          price: persistedOrder.price,
+          priceSource: 'local_book',
+          orderId: persistedOrder.id,
+          previewId: preview.previewId,
+          tradeId: result.fills[result.fills.length - 1]?.tradeId,
+          reason: persistedOrder.finalizedReason,
+          verification: {
+            verified: true,
+            source: 'MatchingEngine',
+            details: `Local book ${persistedOrder.type} order ${persistedOrder.status}`
+          },
+          timestamp: persistedOrder.timestamp
+        });
+
+        for (const fill of result.fills) {
+          await repos.appendAuditEvent({
+            firebaseUid: uid,
+            correlationId: preview.correlationId,
+            actorType,
+            mcpTokenId,
+            mode: 'LOCAL_BOOK',
+            eventType: 'FILL',
+            status: 'EXECUTED',
+            outcome: 'FILLED',
+            symbol: fill.symbol || persistedOrder.symbol,
+            side: fill.side,
+            quantity: fill.quantity,
+            price: fill.price,
+            priceSource: 'local_book',
+            orderId: persistedOrder.id,
+            tradeId: fill.tradeId,
+            previewId: preview.previewId,
+            verification: {
+              verified: true,
+              source: 'MatchingEngine',
+              details: `Matched against maker ${fill.makerOrderId}`
+            },
+            timestamp: fill.timestamp
+          });
+        }
+
+        const responseBody: Record<string, unknown> = {
+          success: true,
+          mode: 'LOCAL_BOOK',
+          idempotentReplay: false,
+          previewId: preview.previewId,
+          correlationId: preview.correlationId,
+          order: persistedOrder,
+          fills: result.fills,
+          depth: matchingEngine.getDepth(10)
+        };
+
+        await repos.markIdempotencyCompleted(
+          uid,
+          'orderbook_execute',
+          idempotencyKey,
+          200,
+          responseBody
+        );
+
+        res.json(responseBody);
+      } catch (innerErr) {
+        if (createdOrderId) {
+          matchingEngine.cancelOrder(createdOrderId);
+        }
+        await repos.unconsumeOrderbookPreview(previewId, uid);
+        await releaseClaimSafely();
+        throw innerErr;
+      }
+    } catch (err) {
+      handleRepositoryError(res, err, 'Failed to execute local order book order');
+    }
+  });
+
+  // Web UI direct order placement (Firebase-only)
   app.post('/api/orderbook/order', requireFirebaseAuth, async (req, res) => {
     const uid = req.auth!.uid;
     let createdOrderId: string | null = null;
@@ -651,15 +2252,14 @@ export function createAgentRunnerApp(deps: AgentRunnerAppDeps): Express {
         symbol: typeof symbol === 'string' && symbol.trim() ? symbol.trim() : undefined,
         side,
         type: type || 'LIMIT',
-        price: price ? Number(price) : undefined,
+        price: price !== undefined ? Number(price) : undefined,
         quantity: Number(quantity)
       });
       createdOrderId = result.order.id;
 
-      // Persist the order to MongoDB before reporting success
       const persistedOrder = await repos.saveUserOrder(uid, result.order);
+      const correlationId = generateCorrelationId();
 
-      // Update any user-owned maker orders that matched
       for (const fill of result.fills) {
         const maker = matchingEngine.getOrderById(fill.makerOrderId);
         if (maker && maker.userId !== 'market-maker') {
@@ -667,23 +2267,63 @@ export function createAgentRunnerApp(deps: AgentRunnerAppDeps): Express {
         }
       }
 
-      // If order produced fills, persist a trade execution event for the user as well
       if (result.fills.length > 0) {
+        const fillRecords: OrderFillRecord[] = result.fills.map((f) => ({
+          tradeId: f.tradeId,
+          makerOrderId: f.makerOrderId,
+          takerOrderId: f.takerOrderId,
+          makerUid: f.makerUserId || 'market-maker',
+          takerUid: f.takerUserId || uid,
+          symbol: f.symbol || persistedOrder.symbol,
+          side: f.side,
+          price: f.price,
+          quantity: f.quantity,
+          timestamp: f.timestamp,
+          correlationId
+        }));
+        if (hasCustomAuditAppender || isMongoConfigured() || deps.repositories?.saveOrderFills) {
+          await repos.saveOrderFills(fillRecords).catch((err) => {
+            if (deps.repositories?.saveOrderFills || isMongoConfigured()) throw err;
+          });
+        }
+
         const totalFilled = result.fills.reduce((sum, f) => sum + f.quantity, 0);
         const lastFill = result.fills[result.fills.length - 1];
         await eventListener.pushEventForUser(uid, {
-          tradeId: `FILL-${Date.now().toString().slice(-4)}`,
-          timestamp: Date.now(),
+          tradeId: lastFill.tradeId,
+          timestamp: lastFill.timestamp,
           status: 'EXECUTED',
-          asset: result.order.symbol,
-          action: result.order.side,
+          asset: persistedOrder.symbol,
+          action: persistedOrder.side,
           amount: Number(totalFilled.toFixed(4)),
-          price: lastFill.price
+          price: lastFill.price,
+          mode: 'LOCAL_BOOK',
+          correlationId
         });
       }
 
+      await tryAppendBestEffortAudit({
+        firebaseUid: uid,
+        correlationId,
+        actorType: 'WEB',
+        mode: 'LOCAL_BOOK',
+        eventType: 'ORDER_EXECUTE',
+        status: persistedOrder.status,
+        outcome: persistedOrder.status,
+        symbol: persistedOrder.symbol,
+        side: persistedOrder.side,
+        quantity: persistedOrder.quantity,
+        price: persistedOrder.price,
+        priceSource: 'local_book',
+        orderId: persistedOrder.id,
+        tradeId: result.fills[result.fills.length - 1]?.tradeId,
+        reason: persistedOrder.finalizedReason,
+        timestamp: persistedOrder.timestamp
+      });
+
       res.json({
         success: true,
+        mode: 'LOCAL_BOOK',
         order: persistedOrder,
         fills: result.fills,
         depth: matchingEngine.getDepth(10)
@@ -696,35 +2336,206 @@ export function createAgentRunnerApp(deps: AgentRunnerAppDeps): Express {
     }
   });
 
-  app.post('/api/orderbook/cancel', requireFirebaseAuth, async (req, res) => {
+  app.post('/api/orderbook/cancel', requireOrdersWriteAuth, async (req, res) => {
     try {
-      const { orderId } = req.body;
+      const { orderId } = req.body || {};
       if (!orderId) {
         return res.status(400).json({ error: 'orderId required' });
       }
       const uid = req.auth!.uid;
-      const status = await repos.cancelOrderForUser(uid, String(orderId));
-      if (status === 'NOT_FOUND') {
+      const idStr = String(orderId);
+
+      // Check ownership in MatchingEngine BEFORE or alongside MongoDB so neither layer can cancel another user's order
+      const engineOrder = matchingEngine.getOrderById(idStr);
+      if (engineOrder && engineOrder.userId !== uid) {
+        return res.status(403).json({ error: 'Forbidden: order belongs to another user' });
+      }
+
+      const dbStatus = await repos.cancelOrderForUser(uid, idStr);
+      const engineStatus = matchingEngine.cancelOrderForUser(idStr, uid);
+
+      if (engineStatus === 'FORBIDDEN') {
+        return res.status(403).json({ error: 'Forbidden: order belongs to another user' });
+      }
+      if (dbStatus === 'NOT_FOUND' && engineStatus === 'NOT_FOUND') {
         return res.status(404).json({ error: 'Order not found' });
       }
-      matchingEngine.cancelOrder(String(orderId));
-      res.json({ success: true });
+
+      const { actorType, mcpTokenId } = resolveActor(req);
+      await tryAppendBestEffortAudit({
+        firebaseUid: uid,
+        correlationId: generateCorrelationId(),
+        actorType,
+        mcpTokenId,
+        mode: 'LOCAL_BOOK',
+        eventType: 'ORDER_CANCEL',
+        status: 'CANCELLED',
+        outcome: 'CANCELLED',
+        symbol: engineOrder?.symbol || 'ETH/USDC',
+        side: engineOrder?.side,
+        quantity: engineOrder?.remainingQuantity ?? engineOrder?.quantity,
+        price: engineOrder?.price,
+        priceSource: 'local_book',
+        orderId: idStr,
+        reason: 'Cancelled by owner'
+      });
+
+      res.json({ success: true, mode: 'LOCAL_BOOK', orderId: idStr });
     } catch (err) {
       handleRepositoryError(res, err, 'Failed to cancel order');
     }
   });
 
-  // List user's open orders (Firebase session OR read-only MCP token)
+  // List user's resting open LIMIT orders (Firebase session OR read:orders MCP token)
   app.get('/api/orderbook/orders', requireOrdersReadAuth, async (req, res) => {
     try {
-      const orders = await repos.listOpenOrdersByUid(req.auth!.uid);
-      res.json({ orders });
+      const dbOrders = await repos.listOpenOrdersByUid(req.auth!.uid);
+      const orders = dbOrders.filter(
+        (o) =>
+          o.type === 'LIMIT' &&
+          (o.status === 'OPEN' || o.status === 'PARTIALLY_FILLED') &&
+          o.remainingQuantity > 0
+      );
+      res.json({ orders, mode: 'LOCAL_BOOK' });
     } catch (err) {
       handleRepositoryError(res, err, 'Failed to fetch open orders');
     }
   });
 
-  // Trade Approval (Human in the Loop, ownership verified & persisted)
+  // --- Audit Trail Endpoints (Firebase OR MCP read:audit) ---
+  app.get('/api/audit/events', requireAuditReadAuth, async (req, res) => {
+    try {
+      const uid = req.auth!.uid;
+      const since = parseAuditTimestampFilter(
+        typeof req.query.since === 'string' ? req.query.since : undefined,
+        'since'
+      );
+      const until = parseAuditTimestampFilter(
+        typeof req.query.until === 'string' ? req.query.until : undefined,
+        'until'
+      );
+      const limitRaw =
+        typeof req.query.limit === 'string' && req.query.limit.trim()
+          ? Number(req.query.limit)
+          : 50;
+      if (!Number.isFinite(limitRaw) || limitRaw < 1) {
+        res.status(400).json({ error: 'limit must be a positive integer' });
+        return;
+      }
+
+      const [auditEvents, legacyTradeEvents, portfolio, legacyOrders] = await Promise.all([
+        repos.listAuditEventsByUid(uid, 500),
+        repos.listTradeEventsByUid(uid, 500),
+        repos.getOrCreatePaperPortfolio(uid),
+        repos.listAllOrdersByUid(uid)
+      ]);
+
+      const merged = buildMergedAuditEvents({
+        uid,
+        auditEvents,
+        legacyTradeEvents,
+        legacyPaperTrades: extractLegacyPaperTrades(portfolio),
+        legacyOrders
+      });
+
+      const page = filterAndPaginateAuditEvents(merged, {
+        status: typeof req.query.status === 'string' ? req.query.status : undefined,
+        outcome: typeof req.query.outcome === 'string' ? req.query.outcome : undefined,
+        mode: typeof req.query.mode === 'string' ? req.query.mode : undefined,
+        symbol: typeof req.query.symbol === 'string' ? req.query.symbol : undefined,
+        since,
+        until,
+        tradeId: typeof req.query.tradeId === 'string' ? req.query.tradeId : undefined,
+        orderId: typeof req.query.orderId === 'string' ? req.query.orderId : undefined,
+        correlationId:
+          typeof req.query.correlationId === 'string' ? req.query.correlationId : undefined,
+        cursor: typeof req.query.cursor === 'string' ? req.query.cursor : undefined,
+        limit: limitRaw
+      });
+
+      const datasetGaps: string[] = [];
+      if (portfolio.trades.length >= 100) {
+        datasetGaps.push('legacy_paper_trades_capped_at_100');
+      }
+      if (auditEvents.length >= 500 || legacyTradeEvents.length >= 500) {
+        datasetGaps.push('audit_history_window_limited_to_500');
+      }
+
+      res.json({
+        ...page,
+        gaps: datasetGaps
+      });
+    } catch (err) {
+      handleRepositoryError(res, err, 'Failed to query audit events');
+    }
+  });
+
+  app.get('/api/audit/trades/:id', requireAuditReadAuth, async (req, res) => {
+    try {
+      const uid = req.auth!.uid;
+      const lookupId = req.params.id;
+
+      // Early ownership check: if lookupId is an order ID, it must belong to uid.
+      // This prevents a user from seeing another user's audit trail via a shared fill.
+      const ownerOrder = await repos.findOrderById(lookupId);
+      if (ownerOrder && ownerOrder.firebaseUid !== uid) {
+        res.status(403).json({ error: 'Forbidden: order belongs to another user' });
+        return;
+      }
+
+      const [auditEvents, legacyTradeEvents, portfolio, legacyOrders, userFills] =
+        await Promise.all([
+          repos.listAuditEventsByUid(uid, 500),
+          repos.listTradeEventsByUid(uid, 500),
+          repos.getOrCreatePaperPortfolio(uid),
+          repos.listAllOrdersByUid(uid),
+          repos.listFillsByUid(uid, 500)
+        ]);
+
+      const merged = buildMergedAuditEvents({
+        uid,
+        auditEvents,
+        legacyTradeEvents,
+        legacyPaperTrades: extractLegacyPaperTrades(portfolio),
+        legacyOrders
+      });
+
+      const trail = buildAuditTrailResponse({
+        uid,
+        lookupId,
+        allUserEvents: merged,
+        userFills
+      });
+
+      if (!trail) {
+        // Check whether the requested ID belongs to another user
+        const [otherAudits, otherOrder, otherFills] = await Promise.all([
+          repos.findAuditEventsByLookupId(lookupId),
+          repos.findOrderById(lookupId),
+          repos.listFillsForOrderOrCorrelation(lookupId)
+        ]);
+        assertAuditTrailOwnership({ uid, otherAuditEvents: otherAudits });
+        if (otherOrder && otherOrder.firebaseUid !== uid) {
+          throw new ForbiddenError('Forbidden: order belongs to another user');
+        }
+        if (
+          otherFills.some((f) => f.takerUid !== uid && f.makerUid !== uid)
+        ) {
+          throw new ForbiddenError('Forbidden: trade fill belongs to another user');
+        }
+        await repos.findTradeEventForUser(uid, lookupId);
+
+        res.status(404).json({ error: 'Audit trail not found for trade or order ID' });
+        return;
+      }
+
+      res.json(trail);
+    } catch (err) {
+      handleRepositoryError(res, err, 'Failed to load trade audit trail');
+    }
+  });
+
+  // --- Human-in-the-Loop Approvals & Admin/Live Endpoints (strictly Firebase-only) ---
   app.post('/api/trade/approve', requireFirebaseAuth, async (req, res) => {
     try {
       const { tradeId } = req.body;
@@ -741,12 +2552,40 @@ export function createAgentRunnerApp(deps: AgentRunnerAppDeps): Express {
       const isNumericId = /^\d+$/.test(idStr);
       if (isNumericId && contractClient.vaultAddress) {
         const result = await contractClient.approveTrade(idStr);
-        return res.json({ success: true, txHash: result.hash });
+        await tryAppendBestEffortAudit({
+          firebaseUid: uid,
+          correlationId: existing.correlationId || generateCorrelationId(),
+          actorType: 'WEB',
+          mode: 'VAULT',
+          eventType: 'TRADE_APPROVED',
+          status: result.outcome === 'REJECTED' || result.outcome === 'FAILED' ? 'REJECTED' : 'APPROVED',
+          outcome: result.outcome === 'REJECTED' || result.outcome === 'FAILED' ? 'REJECTED' : 'APPROVED',
+          symbol: existing.asset,
+          side: existing.action,
+          quantity: existing.amount,
+          price: existing.price,
+          priceSource: 'on_chain',
+          tradeId: idStr,
+          txHash: result.hash,
+          reason: result.reason,
+          verification: {
+            verified: true,
+            source: 'AgentVault',
+            details: 'Verified on-chain approveTrade receipt'
+          }
+        });
+        return res.json({
+          success: true,
+          mode: 'VAULT',
+          verifiedOnChain: true,
+          txHash: result.hash
+        });
       }
 
-      const txHash =
+      const syntheticTxHash =
         '0x' +
         Array.from({ length: 64 }, () => Math.floor(Math.random() * 16).toString(16)).join('');
+      const correlationId = existing.correlationId || generateCorrelationId();
       const approvedEvent = await eventListener.pushEventForUser(uid, {
         tradeId: idStr,
         timestamp: Date.now(),
@@ -755,16 +2594,49 @@ export function createAgentRunnerApp(deps: AgentRunnerAppDeps): Express {
         action: existing.action,
         amount: existing.amount,
         price: existing.price,
-        txHash
+        txHash: syntheticTxHash,
+        reason: 'Off-chain simulated approval (not submitted on-chain)',
+        mode: 'SIMULATED',
+        verifiedOnChain: false,
+        correlationId
       });
 
-      res.json({ success: true, txHash: approvedEvent.txHash, event: approvedEvent });
+      await tryAppendBestEffortAudit({
+        firebaseUid: uid,
+        correlationId,
+        actorType: 'WEB',
+        mode: 'SIMULATED',
+        eventType: 'SIMULATED_APPROVAL',
+        status: 'APPROVED',
+        outcome: 'APPROVED',
+        symbol: existing.asset,
+        side: existing.action,
+        quantity: existing.amount,
+        price: existing.price,
+        priceSource: 'simulated',
+        tradeId: idStr,
+        txHash: syntheticTxHash,
+        reason: 'Off-chain simulated approval (unverified; no on-chain vault tx)',
+        verification: {
+          verified: false,
+          source: 'simulated',
+          details: 'Off-chain synthetic txHash; not verified on-chain'
+        }
+      });
+
+      res.json({
+        success: true,
+        mode: 'SIMULATED',
+        simulated: true,
+        verifiedOnChain: false,
+        txHash: approvedEvent.txHash,
+        event: approvedEvent
+      });
     } catch (err) {
       handleRepositoryError(res, err, 'Failed to approve trade');
     }
   });
 
-  // Reject Pending Trade (Human in the Loop, ownership verified & persisted)
   app.post('/api/trade/reject', requireFirebaseAuth, async (req, res) => {
     try {
       const { tradeId, reason } = req.body;
@@ -782,9 +2654,37 @@ export function createAgentRunnerApp(deps: AgentRunnerAppDeps): Express {
       const isNumericId = /^\d+$/.test(idStr);
       if (isNumericId && contractClient.vaultAddress) {
         const result = await contractClient.rejectTrade(idStr, rejectReason);
-        return res.json({ success: true, txHash: result.hash });
+        await tryAppendBestEffortAudit({
+          firebaseUid: uid,
+          correlationId: existing.correlationId || generateCorrelationId(),
+          actorType: 'WEB',
+          mode: 'VAULT',
+          eventType: 'TRADE_REJECTED',
+          status: 'REJECTED',
+          outcome: 'REJECTED',
+          symbol: existing.asset,
+          side: existing.action,
+          quantity: existing.amount,
+          price: existing.price,
+          priceSource: 'on_chain',
+          tradeId: idStr,
+          txHash: result.hash,
+          reason: rejectReason,
+          verification: {
+            verified: true,
+            source: 'AgentVault',
+            details: 'Verified on-chain rejectTrade receipt'
+          }
+        });
+        return res.json({
+          success: true,
+          mode: 'VAULT',
+          verifiedOnChain: true,
+          txHash: result.hash
+        });
       }
 
+      const correlationId = existing.correlationId || generateCorrelationId();
       const rejectedEvent = await eventListener.pushEventForUser(uid, {
         tradeId: idStr,
         timestamp: Date.now(),
@@ -793,26 +2693,85 @@ export function createAgentRunnerApp(deps: AgentRunnerAppDeps): Express {
         action: existing.action,
         amount: existing.amount,
         price: existing.price,
-        reason: rejectReason
+        reason: `${rejectReason} [SIMULATED off-chain]`,
+        mode: 'SIMULATED',
+        verifiedOnChain: false,
+        correlationId
       });
 
-      res.json({ success: true, event: rejectedEvent });
+      await tryAppendBestEffortAudit({
+        firebaseUid: uid,
+        correlationId,
+        actorType: 'WEB',
+        mode: 'SIMULATED',
+        eventType: 'SIMULATED_REJECTION',
+        status: 'REJECTED',
+        outcome: 'REJECTED',
+        symbol: existing.asset,
+        side: existing.action,
+        quantity: existing.amount,
+        price: existing.price,
+        priceSource: 'simulated',
+        tradeId: idStr,
+        reason: rejectReason,
+        verification: {
+          verified: false,
+          source: 'simulated',
+          details: 'Off-chain simulated rejection; not verified on-chain'
+        }
+      });
+
+      res.json({
+        success: true,
+        mode: 'SIMULATED',
+        simulated: true,
+        verifiedOnChain: false,
+        event: rejectedEvent
+      });
     } catch (err) {
       handleRepositoryError(res, err, 'Failed to reject trade');
     }
   });
 
-  // Emergency Kill Switch (persists deactivated strategy + kill event for user)
+  // Emergency Kill Switch (deactivates ALL strategies for user in MongoDB and RuleEngine)
   app.post('/api/kill-switch', requireFirebaseAuth, async (req, res) => {
     try {
       const uid = req.auth!.uid;
-      const saved = await repos.upsertStrategy(uid, { active: false });
-      ruleEngine.setUserConfig(uid, saved);
-      eventListener.broadcastToUser(uid, 'CONFIG_UPDATED', saved);
+      const deactivatedStrategies = await repos.deactivateAllStrategiesForUser(uid);
+      ruleEngine.deactivateAllForUser(uid);
+      for (const s of deactivatedStrategies) {
+        eventListener.broadcastToUser(uid, 'CONFIG_UPDATED', s);
+      }
 
-      if (contractClient.vaultAddress) {
-        const result = await contractClient.killSwitch();
-        return res.json({ success: true, txHash: result.hash });
+      const vaultStrategies = deactivatedStrategies.filter(
+        (s) => s.executionMode === 'VAULT' && Boolean(s.vaultAddress)
+      );
+      const targetVault = vaultStrategies[0]?.vaultAddress || contractClient.vaultAddress;
+      const correlationId = generateCorrelationId();
+
+      if (targetVault) {
+        const result = await contractClient.killSwitch(targetVault);
+        await tryAppendBestEffortAudit({
+          firebaseUid: uid,
+          correlationId,
+          actorType: 'WEB',
+          mode: 'VAULT',
+          eventType: 'KILL_SWITCH',
+          status: 'KILLED',
+          outcome: 'KILLED',
+          txHash: result.hash,
+          reason: `Emergency kill-switch halted ${deactivatedStrategies.length} strategy(ies) and AgentVault`,
+          verification: {
+            verified: true,
+            source: 'AgentVault',
+            details: 'Verified on-chain killSwitch tx'
+          }
+        });
+        return res.json({
+          success: true,
+          deactivatedCount: deactivatedStrategies.length,
+          txHash: result.hash
+        });
       }
 
       const killEvent = await eventListener.pushEventForUser(uid, {
@@ -821,35 +2780,95 @@ export function createAgentRunnerApp(deps: AgentRunnerAppDeps): Express {
         status: 'KILLED',
         asset: 'ETH/USDC',
         action: 'BUY',
-        amount: 5.0,
+        amount: 0,
         price: 0,
-        reason: 'Emergency kill-switch executed. Agent halted.'
+        reason: 'Emergency kill-switch executed. All user strategies halted.',
+        mode: 'PAPER',
+        correlationId
       });
-      res.json({ success: true, event: killEvent });
+
+      await tryAppendBestEffortAudit({
+        firebaseUid: uid,
+        correlationId,
+        actorType: 'WEB',
+        mode: 'PAPER',
+        eventType: 'KILL_SWITCH',
+        status: 'KILLED',
+        outcome: 'KILLED',
+        tradeId: killEvent.tradeId,
+        reason: killEvent.reason
+      });
+
+      res.json({
+        success: true,
+        deactivatedCount: deactivatedStrategies.length,
+        event: killEvent
+      });
     } catch (err) {
       handleRepositoryError(res, err, 'Failed to execute kill switch');
     }
   });
 
-  // Simulate trade event (authenticated & persisted to MongoDB Atlas)
+  // Simulate trade event (strictly Firebase-only; clearly labeled SIMULATED / unverified)
   app.post('/api/simulate-trade', requireFirebaseAuth, async (req, res) => {
     try {
       const uid = req.auth!.uid;
       const { amount, price, status, reason } = req.body;
+      const syntheticTxHash =
+        '0x' +
+        Array.from({ length: 64 }, () => Math.floor(Math.random() * 16).toString(16)).join('');
+      const correlationId = generateCorrelationId();
+      const simStatus = status || 'EXECUTED';
+      const simReason = reason
+        ? `[SIMULATED] ${String(reason)}`
+        : '[SIMULATED] Off-chain demo trade event (unverified)';
+
       const simulated = await eventListener.pushEventForUser(uid, {
         tradeId: `SIM-${Date.now().toString().slice(-4)}`,
         timestamp: Date.now(),
-        status: status || 'EXECUTED',
+        status: simStatus,
         asset: 'ETH/USDC',
         action: (req.body.action || 'BUY') as 'BUY' | 'SELL',
         amount: Number(amount) || 0.4,
         price: Number(price) || priceFeed.getCurrentPrice(),
-        txHash:
-          '0x' +
-          Array.from({ length: 64 }, () => Math.floor(Math.random() * 16).toString(16)).join(''),
-        reason
+        txHash: syntheticTxHash,
+        reason: simReason,
+        mode: 'SIMULATED',
+        verifiedOnChain: false,
+        correlationId
       });
-      res.json({ success: true, event: simulated });
+
+      await tryAppendBestEffortAudit({
+        firebaseUid: uid,
+        correlationId,
+        actorType: 'WEB',
+        mode: 'SIMULATED',
+        eventType: 'SIMULATED_EVENT',
+        status: simStatus,
+        outcome: simStatus,
+        symbol: simulated.asset,
+        side: simulated.action,
+        quantity: simulated.amount,
+        price: simulated.price,
+        priceSource: 'simulated',
+        tradeId: simulated.tradeId,
+        txHash: syntheticTxHash,
+        reason: simReason,
+        verification: {
+          verified: false,
+          source: 'simulated',
+          details: 'Synthetic simulated trade event; not verified on-chain'
+        },
+        timestamp: simulated.timestamp
+      });
+
+      res.json({
+        success: true,
+        simulated: true,
+        mode: 'SIMULATED',
+        verifiedOnChain: false,
+        event: simulated
+      });
     } catch (err) {
       handleRepositoryError(res, err, 'Failed to simulate trade');
     }

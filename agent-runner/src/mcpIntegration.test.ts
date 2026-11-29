@@ -322,18 +322,28 @@ test('MCP connection token lifecycle, user isolation, revocation, expiry, and wr
     const unauthStrat = await fetch(`${ctx.baseUrl}/api/strategies`);
     assert.equal(unauthStrat.status, 401);
 
-    // 2. Reject requesting non-read permissions
-    const elevatedRes = await fetch(`${ctx.baseUrl}/api/mcp/tokens`, {
+    // 2. Reject invalid or empty MCP permission requests, and allow valid scoped tokens
+    const invalidPermsRes = await fetch(`${ctx.baseUrl}/api/mcp/tokens`, {
       method: 'POST',
       headers: {
         Authorization: 'Bearer fb-alice',
         'Content-Type': 'application/json'
       },
-      body: JSON.stringify({ permissions: ['read:strategies', 'write:orders'] })
+      body: JSON.stringify({ permissions: ['read:strategies', 'admin:super'] })
     });
-    assert.equal(elevatedRes.status, 400);
+    assert.equal(invalidPermsRes.status, 400);
 
-    // 3. Alice generates a read-only MCP token via Firebase session
+    const emptyPermsRes = await fetch(`${ctx.baseUrl}/api/mcp/tokens`, {
+      method: 'POST',
+      headers: {
+        Authorization: 'Bearer fb-alice',
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({ permissions: [] })
+    });
+    assert.equal(emptyPermsRes.status, 400);
+
+    // 3. Alice generates a default read-only MCP token via Firebase session (permissions omitted)
     const createRes = await fetch(`${ctx.baseUrl}/api/mcp/tokens`, {
       method: 'POST',
       headers: {
@@ -388,7 +398,8 @@ test('MCP connection token lifecycle, user isolation, revocation, expiry, and wr
       headers: { Authorization: `Bearer ${createdJson.token}` }
     });
     assert.equal(ordersRes.status, 200);
-    const ordersJson = (await ordersRes.json()) as { orders: Order[] };
+    const ordersJson = (await ordersRes.json()) as { orders: Order[]; mode: string };
+    assert.equal(ordersJson.mode, 'LOCAL_BOOK');
     assert.equal(ordersJson.orders.length, 1);
     assert.equal(ordersJson.orders[0].id, 'ord-alice-open-1');
 
@@ -413,30 +424,29 @@ test('MCP connection token lifecycle, user isolation, revocation, expiry, and wr
       headers: { Authorization: `Bearer ${emptyToken}` }
     });
     assert.equal(emptyOrdersRes.status, 200);
-    assert.deepEqual(await emptyOrdersRes.json(), { orders: [] });
+    assert.deepEqual(await emptyOrdersRes.json(), { orders: [], mode: 'LOCAL_BOOK' });
 
-    // 6. MCP token cannot call write routes, token management routes, or other endpoints
-    const blockedRequests: Array<[string, string, unknown?]> = [
+    // 6. Read-only MCP token cannot call Firebase-only routes (401) or ungranted scoped routes (403)
+    const firebaseOnlyRequests: Array<[string, string, unknown?]> = [
       ['POST', '/api/config', { name: 'Injected', active: true }],
       ['POST', '/api/orderbook/order', { side: 'BUY', type: 'MARKET', quantity: 0.1 }],
-      ['POST', '/api/orderbook/cancel', { orderId: 'ord-alice-open-1' }],
       ['POST', '/api/trade/approve', { tradeId: '1' }],
       ['POST', '/api/trade/reject', { tradeId: '1' }],
       ['POST', '/api/kill-switch', {}],
       ['POST', '/api/simulate-trade', { amount: 0.1 }],
-      ['DELETE', '/api/strategies/strat-alice-1'],
       ['POST', '/api/price/nudge', { delta: -50 }],
+      ['POST', '/api/price/set', { price: 100 }],
+      ['POST', '/api/price/reset', {}],
+      ['POST', '/api/paper/reset', {}],
       ['GET', '/api/status'],
       ['GET', '/api/events'],
       ['GET', '/api/me'],
-      ['GET', '/api/orderbook'],
-      ['GET', '/api/strategies/strat-alice-1'],
       ['GET', '/api/mcp/tokens'],
       ['POST', '/api/mcp/tokens', { label: 'Escalation' }],
       ['DELETE', `/api/mcp/tokens/${createdJson.tokenMeta.id}`]
     ];
 
-    for (const [method, path, body] of blockedRequests) {
+    for (const [method, path, body] of firebaseOnlyRequests) {
       const res = await fetch(`${ctx.baseUrl}${path}`, {
         method,
         headers: {
@@ -449,6 +459,37 @@ test('MCP connection token lifecycle, user isolation, revocation, expiry, and wr
         res.status,
         401,
         `Expected 401 when calling ${method} ${path} with MCP token, got ${res.status}`
+      );
+    }
+
+    const forbiddenScopedRequests: Array<[string, string, unknown?]> = [
+      ['POST', '/api/orderbook/cancel', { orderId: 'ord-alice-open-1' }],
+      ['DELETE', '/api/strategies/strat-alice-1'],
+      ['POST', '/api/strategies', { name: 'Blocked' }],
+      ['POST', '/api/strategies/strat-alice-1/pause', {}],
+      ['POST', '/api/strategies/strat-alice-1/resume', {}],
+      ['GET', '/api/paper/portfolio'],
+      ['POST', '/api/paper/preview', { symbol: 'ETH/USDC', side: 'BUY', quantity: 0.1 }],
+      ['POST', '/api/paper/execute', { previewId: 'x', idempotencyKey: 'y' }],
+      ['GET', '/api/market/quote?symbol=ETH/USDC'],
+      ['POST', '/api/orderbook/execute', { previewId: 'x', idempotencyKey: 'y' }],
+      ['GET', '/api/audit/events'],
+      ['GET', '/api/audit/trades/1']
+    ];
+
+    for (const [method, path, body] of forbiddenScopedRequests) {
+      const res = await fetch(`${ctx.baseUrl}${path}`, {
+        method,
+        headers: {
+          Authorization: `Bearer ${createdJson.token}`,
+          ...(body ? { 'Content-Type': 'application/json' } : {})
+        },
+        ...(body ? { body: JSON.stringify(body) } : {})
+      });
+      assert.equal(
+        res.status,
+        403,
+        `Expected 403 when calling ${method} ${path} with read-only MCP token, got ${res.status}`
       );
     }
 
