@@ -73,7 +73,7 @@ export const ProTradeDock: React.FC<ProTradeDockProps> = ({
   onToast
 }) => {
   const [dockMode, setDockMode] = useState<DockMode>('manual');
-  const [orderType, setOrderType] = useState<OrderMode>('LIMIT');
+  const [orderType, setOrderType] = useState<OrderMode>('MARKET');
 
   // Spot paper order state
   const [buyPrice, setBuyPrice] = useState('');
@@ -149,7 +149,6 @@ export const ProTradeDock: React.FC<ProTradeDockProps> = ({
       userEditedPriceRef.current = true;
       setBuyPrice(externalPriceInput);
       setSellPrice(externalPriceInput);
-      setOrderType('LIMIT');
     }
   }, [externalPriceInput]);
 
@@ -495,14 +494,12 @@ export const ProTradeDock: React.FC<ProTradeDockProps> = ({
             <div className="flex items-center gap-4 font-medium">
               <button
                 type="button"
-                onClick={() => setOrderType('LIMIT')}
-                className={`transition ${
-                  orderType === 'LIMIT'
-                    ? 'text-[#1E2329] font-semibold'
-                    : 'text-[#707A8A] hover:text-[#1E2329]'
-                }`}
+                disabled
+                aria-disabled="true"
+                title="Resting limit orders are not supported on Spot (Paper); use Local Book or Stop Limit Auto-Rules."
+                className="text-[#929AA5] cursor-not-allowed opacity-70"
               >
-                Limit
+                Limit (N/A in Paper)
               </button>
               <button
                 type="button"
