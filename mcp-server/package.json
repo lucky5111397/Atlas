@@ -2,7 +2,7 @@
   "name": "mcp-server",
   "version": "1.0.0",
   "private": true,
-  "description": "Local stdio MCP server exposing read-only Atlas strategies and open orders",
+  "description": "Local stdio MCP server for Atlas paper trading, strategies, simulated local order book, market quotes, and trade audit trails",
   "type": "module",
   "main": "dist/index.js",
   "bin": {
@@ -11,7 +11,7 @@
   "scripts": {
     "build": "tsc",
     "start": "node dist/index.js",
-    "test": "tsx --test src/index.test.ts"
+    "test": "tsx --test src/index.test.ts src/server.test.ts"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.12.0",

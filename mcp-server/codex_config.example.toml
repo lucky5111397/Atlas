@@ -1,0 +1,35 @@
+# Atlas MCP server configuration for Codex CLI (~/.codex/config.toml).
+# Add or update ONLY this [mcp_servers.atlas] section and preserve any existing
+# unrelated Codex settings (such as model, approval_policy, [projects.*], or other [mcp_servers.*]).
+#
+# Build first: npm run build --workspace=mcp-server
+# Generate a scoped ATLAS_MCP_TOKEN in the Atlas web app (/mcp).
+# Paper trading and LOCAL_BOOK tools are simulated only and never execute live exchange trades.
+
+[mcp_servers.atlas]
+command = "node"
+args = ["<PATH_TO_ATLAS>/mcp-server/dist/index.js"]
+enabled_tools = [
+  "list_my_strategies",
+  "list_my_open_orders",
+  "get_my_paper_portfolio",
+  "get_market_quote",
+  "preview_paper_order",
+  "place_paper_order",
+  "get_my_strategy",
+  "draft_strategy",
+  "save_my_strategy",
+  "pause_my_strategy",
+  "resume_my_strategy",
+  "delete_my_strategy",
+  "get_local_book_depth",
+  "preview_local_book_order",
+  "place_local_book_order",
+  "cancel_local_book_order",
+  "list_my_trade_events",
+  "get_trade_audit_trail",
+]
+
+[mcp_servers.atlas.env]
+ATLAS_API_URL = "http://localhost:3001"
+ATLAS_MCP_TOKEN = "<PASTE_YOUR_GENERATED_TOKEN>"
