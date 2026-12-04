@@ -1,7 +1,3 @@
-<p align="center">
-  <img src="./docs/images/atlas_logo_banner.png" alt="Atlas Banner" width="100%" />
-</p>
-
 # Atlas
 
 **Autonomous AI Trading Strategy Studio, Simulated Paper & Local Order Book Execution Engine, On-Chain Smart-Contract Guardrails (`AgentVault.sol`), and Scoped MCP Control Plane.**
