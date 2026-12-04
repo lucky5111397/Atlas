@@ -45,9 +45,11 @@ export async function GET(req: NextRequest) {
   // 1. Try Backpack API depth for natively supported spot & perp markets
   if (isBackpackSupportedSymbol(feedSymbol)) {
     try {
-      const res = await fetch(`https://api.backpack.exchange/api/v1/depth?symbol=${feedSymbol}`, {
+      const bpParams = new URLSearchParams({ symbol: feedSymbol });
+      const res = await fetch(`https://api.backpack.exchange/api/v1/depth?${bpParams.toString()}`, {
         headers: { 'User-Agent': 'Atlas-Client/1.0' },
-        cache: 'no-store'
+        cache: 'no-store',
+        signal: AbortSignal.timeout(5000)
       });
       if (res.ok) {
         const data = await res.json();
@@ -64,10 +66,11 @@ export async function GET(req: NextRequest) {
 
   // 2. Fallback to Binance Spot depth if Backpack unavailable
   try {
-    const binanceSymbol = `${asset.id}USDT`;
-    const bRes = await fetch(`https://api.binance.com/api/v3/depth?symbol=${binanceSymbol}&limit=50`, {
+    const binanceParams = new URLSearchParams({ symbol: `${asset.id}USDT`, limit: '50' });
+    const bRes = await fetch(`https://api.binance.com/api/v3/depth?${binanceParams.toString()}`, {
       headers: { 'User-Agent': 'Atlas-Client/1.0' },
-      cache: 'no-store'
+      cache: 'no-store',
+      signal: AbortSignal.timeout(5000)
     });
     if (bRes.ok) {
       const bData = await bRes.json();

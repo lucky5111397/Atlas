@@ -80,11 +80,18 @@ export async function GET(req: NextRequest) {
   // 1. Backpack API klines for native spot & perp markets
   if (isBackpackSupportedSymbol(feedSymbol)) {
     try {
+      const bpParams = new URLSearchParams({
+        symbol: feedSymbol,
+        interval,
+        startTime: String(startTime),
+        endTime: String(now)
+      });
       const bpRes = await fetch(
-        `https://api.backpack.exchange/api/v1/klines?symbol=${feedSymbol}&interval=${interval}&startTime=${startTime}&endTime=${now}`,
+        `https://api.backpack.exchange/api/v1/klines?${bpParams.toString()}`,
         {
           headers: { 'User-Agent': 'Atlas-Client/1.0' },
-          cache: 'no-store'
+          cache: 'no-store',
+          signal: AbortSignal.timeout(5000)
         }
       );
       if (bpRes.ok) {
@@ -110,11 +117,17 @@ export async function GET(req: NextRequest) {
 
   // 2. Binance Spot klines fallback
   try {
+    const binParams = new URLSearchParams({
+      symbol: `${asset.id}USDT`,
+      interval,
+      limit: '180'
+    });
     const binRes = await fetch(
-      `https://api.binance.com/api/v3/klines?symbol=${asset.id}USDT&interval=${interval}&limit=180`,
+      `https://api.binance.com/api/v3/klines?${binParams.toString()}`,
       {
         headers: { 'User-Agent': 'Atlas-Client/1.0' },
-        cache: 'no-store'
+        cache: 'no-store',
+        signal: AbortSignal.timeout(5000)
       }
     );
     if (binRes.ok) {

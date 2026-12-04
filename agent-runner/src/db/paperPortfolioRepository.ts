@@ -298,8 +298,9 @@ export function applyPaperTradeToState(
     }
   }
 
+  const suffix = (globalThis.crypto.getRandomValues(new Uint32Array(1))[0] % 900) + 100;
   const trade: PaperTradeRecord = {
-    id: `PPR-${now.toString().slice(-6)}-${Math.floor(Math.random() * 900 + 100)}`,
+    id: `PPR-${now.toString().slice(-6)}-${suffix}`,
     timestamp: now,
     symbol,
     unit,

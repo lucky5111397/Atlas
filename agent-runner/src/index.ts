@@ -12,6 +12,7 @@ import { executePaperTradeForUser } from './db/paperPortfolioRepository.js';
 import { appendAuditEvent } from './db/auditRepository.js';
 import { generateCorrelationId } from './db/paperPreviewRepository.js';
 import { createAgentRunnerApp } from './app.js';
+import { isOriginAllowed } from './security/originAllowlist.js';
 
 const PORT = Number(process.env.PORT || process.env.AGENT_RUNNER_PORT || 3001);
 
@@ -33,7 +34,11 @@ const app = createAgentRunnerApp({
 });
 
 const server = http.createServer(app);
-const wss = new WebSocketServer({ server });
+const wss = new WebSocketServer({
+  server,
+  maxPayload: 16 * 1024,
+  verifyClient: ({ origin }: { origin: string }) => isOriginAllowed(origin, true)
+});
 eventListener.attachWebSocketServer(wss);
 
 // Stream authenticated market events over WebSocket

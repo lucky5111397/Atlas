@@ -1,5 +1,5 @@
 export const ATLAS_API_BASE_URL = 'http://127.0.0.1:3001';
-export const ATLAS_STUDIO_URL = 'http://localhost:3000/automation';
+export const ATLAS_STUDIO_URL = 'http://localhost:3000/mcp';
 export const ATLAS_TERMINAL_URL = 'http://localhost:3000/terminal';
 export const SESSION_TOKEN_KEY = 'atlasSessionToken';
 export const REQUEST_TIMEOUT_MS = 6000;
@@ -233,6 +233,13 @@ export async function fetchAtlasSnapshot(token, options = {}) {
   const cleanToken = typeof token === 'string' ? token.trim() : '';
   if (!cleanToken) {
     return { ok: false, kind: 'unauthorized', message: 'Missing token.' };
+  }
+  if (!cleanToken.startsWith('atlas_mcp_') || cleanToken.length < 20) {
+    return {
+      ok: false,
+      kind: 'unauthorized',
+      message: 'Token must be a scoped Atlas MCP token starting with "atlas_mcp_".'
+    };
   }
 
   const [strategiesRes, ordersRes] = await Promise.all([

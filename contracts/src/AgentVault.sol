@@ -49,6 +49,9 @@ contract AgentVault {
     error TradeAlreadyProcessed();
     error TradeNotFound();
     error TransferFailed();
+    error ZeroAddress();
+    error ZeroAmount();
+    error InvalidCaps();
 
     modifier onlyOwner() {
         if (msg.sender != owner) revert OnlyOwner();
@@ -79,6 +82,7 @@ contract AgentVault {
         uint256 _approvalThreshold
     ) payable {
         require(_agent != address(0), "zero address");
+        if (_maxPerTradeSpend > _maxTotalSpend) revert InvalidCaps();
         owner = msg.sender;
         agent = _agent;
         maxTotalSpend = _maxTotalSpend;
@@ -90,7 +94,7 @@ contract AgentVault {
         }
     }
 
-    receive() external payable {
+    receive() external payable onlyActive {
         emit Deposited(msg.sender, msg.value, block.timestamp);
     }
 
@@ -106,6 +110,7 @@ contract AgentVault {
         uint256 _maxPerTradeSpend,
         uint256 _approvalThreshold
     ) external onlyOwner {
+        if (_maxPerTradeSpend > _maxTotalSpend) revert InvalidCaps();
         maxTotalSpend = _maxTotalSpend;
         maxPerTradeSpend = _maxPerTradeSpend;
         approvalThreshold = _approvalThreshold;
@@ -118,6 +123,8 @@ contract AgentVault {
         address recipient,
         bytes calldata data
     ) external onlyAgentOrOwner onlyActive nonReentrant returns (bool executed, uint256 tradeId) {
+        if (recipient == address(0)) revert ZeroAddress();
+        if (amount == 0) revert ZeroAmount();
         emit TradeAttempted(msg.sender, amount, price, block.timestamp);
 
         if (address(this).balance < amount) {
@@ -196,7 +203,7 @@ contract AgentVault {
         emit TradeRejected(reason, trade.amount, trade.price, block.timestamp);
     }
 
-    function killSwitch() external onlyOwner nonReentrant {
+    function killSwitch() external onlyOwner onlyActive nonReentrant {
         isKilled = true;
         uint256 balance = address(this).balance;
 

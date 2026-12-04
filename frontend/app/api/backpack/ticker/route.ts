@@ -18,9 +18,11 @@ export async function GET(req: NextRequest) {
   // 1. Fetch authentic ticker directly from Backpack Exchange API (Spot or Perp feed)
   if (isBackpackSupportedSymbol(feedSymbol)) {
     try {
-      const res = await fetch(`https://api.backpack.exchange/api/v1/ticker?symbol=${feedSymbol}`, {
+      const bpParams = new URLSearchParams({ symbol: feedSymbol });
+      const res = await fetch(`https://api.backpack.exchange/api/v1/ticker?${bpParams.toString()}`, {
         headers: { 'User-Agent': 'Atlas-Client/1.0' },
-        cache: 'no-store'
+        cache: 'no-store',
+        signal: AbortSignal.timeout(5000)
       });
 
       if (res.ok) {
@@ -52,10 +54,11 @@ export async function GET(req: NextRequest) {
 
   // 2. Fallback to Binance Spot ticker only if Backpack feed unavailable
   try {
-    const binanceSymbol = `${asset.id}USDT`;
-    const bRes = await fetch(`https://api.binance.com/api/v3/ticker/24hr?symbol=${binanceSymbol}`, {
+    const binParams = new URLSearchParams({ symbol: `${asset.id}USDT` });
+    const bRes = await fetch(`https://api.binance.com/api/v3/ticker/24hr?${binParams.toString()}`, {
       headers: { 'User-Agent': 'Atlas-Client/1.0' },
-      cache: 'no-store'
+      cache: 'no-store',
+      signal: AbortSignal.timeout(5000)
     });
 
     if (bRes.ok) {

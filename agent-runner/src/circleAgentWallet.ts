@@ -19,7 +19,8 @@ export async function getCircleAgentWallet(): Promise<CircleAgentWalletState> {
 }
 
 export async function executeAgentUsdcTransfer(amountUsdc: number, recipientAddress: string) {
-  const txHash = `0x${Array.from({ length: 64 }, () => Math.floor(Math.random() * 16).toString(16)).join('')}`;
+  const bytes = globalThis.crypto.getRandomValues(new Uint8Array(32));
+  const txHash = `0x${Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')}`;
   console.log(`[Circle Agent Stack] Transferred ${amountUsdc} USDC on Arc Testnet to ${recipientAddress} | Tx: ${txHash}`);
   return {
     success: true,

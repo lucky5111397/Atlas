@@ -1,5 +1,5 @@
 import { WebSocketServer, WebSocket } from 'ws';
-import { formatEther } from 'viem';
+import { formatEther, isAddress } from 'viem';
 import type { ContractClient } from './contractClient.js';
 import { AGENT_VAULT_ABI } from './contractClient.js';
 import { verifyFirebaseIdToken } from './auth/firebaseAdmin.js';
@@ -40,7 +40,7 @@ export class EventListenerService {
 
   public watchVaultForUser(uid: string, vaultAddress: string): void {
     const trimmed = vaultAddress.trim();
-    if (!trimmed) return;
+    if (!trimmed || !isAddress(trimmed)) return;
     this.vaultOwners.set(trimmed.toLowerCase(), uid);
     this.startContractWatcher();
   }
@@ -92,6 +92,11 @@ export class EventListenerService {
       });
 
       ws.on('close', () => {
+        clearTimeout(authTimer);
+        this.authenticatedClients.delete(ws);
+      });
+
+      ws.on('error', () => {
         clearTimeout(authTimer);
         this.authenticatedClients.delete(ws);
       });
@@ -176,7 +181,12 @@ export class EventListenerService {
 
   public async handleContractLog(log: ContractLogLike, watchedAddress?: string): Promise<void> {
     const addrKey = (log.address || watchedAddress || '').toLowerCase();
-    const ownerUid = (addrKey && this.vaultOwners.get(addrKey)) || this.activeVaultOwnerUid;
+    const configuredOwner = this.activeVaultOwnerUid || process.env.VAULT_OWNER_UID?.trim() || null;
+    const ownerUid =
+      (addrKey && this.vaultOwners.get(addrKey)) ||
+      (!addrKey || addrKey === this.contractClient.vaultAddress?.toLowerCase()
+        ? configuredOwner
+        : null);
     if (!ownerUid) return;
 
     const eventName = log.eventName;

@@ -1,8 +1,13 @@
-import express, { type Express, type Request, type Response } from 'express';
+import { randomBytes } from 'node:crypto';
+import express, { type Express, type NextFunction, type Request, type Response } from 'express';
 import cors from 'cors';
+import helmet from 'helmet';
+import rateLimit from 'express-rate-limit';
+import { isAddress } from 'viem';
 import { LocalBookValidationError, MatchingEngine, normalizeLocalBookSymbol } from './orderbook/matchingEngine.js';
 import type { PriceFeedService } from './priceFeed.js';
-import type { ContractClient } from './contractClient.js';
+import { VaultSignerNotConfiguredError, type ContractClient } from './contractClient.js';
+import { isOriginAllowed } from './security/originAllowlist.js';
 import type { RuleEngine } from './ruleEngine.js';
 import type { EventListenerService } from './eventListener.js';
 import { backpackClient } from './backpackClient.js';
@@ -122,6 +127,8 @@ export interface AgentRunnerAppDeps {
   aiDraftGenerator?: StrategyDraftGenerator;
   marketQuoteService?: MarketQuoteService;
   previewTtlMs?: number;
+  vaultOwnerUid?: string;
+  allowSimulationEndpoints?: boolean;
   repositories?: {
     findUserProfileByUid?: typeof findUserProfileByUid;
     upsertUserProfile?: typeof upsertUserProfile;
@@ -191,6 +198,10 @@ export function handleRepositoryError(res: Response, err: unknown, fallbackMsg: 
     res.status(503).json({ error: 'Database storage is temporarily unavailable. Please retry.' });
     return;
   }
+  if (err instanceof VaultSignerNotConfiguredError) {
+    res.status(503).json({ error: 'Vault signer is not configured on this server.' });
+    return;
+  }
   if (
     err instanceof ValidationError ||
     err instanceof PaperTradeValidationError ||
@@ -203,7 +214,8 @@ export function handleRepositoryError(res: Response, err: unknown, fallbackMsg: 
     res.status(400).json({ error: err.message, ...(code ? { code } : {}) });
     return;
   }
-  res.status(400).json({ error: (err as Error).message || fallbackMsg });
+  console.error(`[agent-runner] ${fallbackMsg}:`, err);
+  res.status(500).json({ error: fallbackMsg });
 }
 
 function resolveActor(req: Request): { actorType: AuditActorType; mcpTokenId: string | null } {
@@ -305,6 +317,9 @@ function validateNewStrategyBody(body: Record<string, unknown>, isMcpCaller: boo
       : typeof body.vaultAddress === 'string'
         ? body.vaultAddress.trim()
         : '';
+  if (executionMode === 'VAULT' && (!vaultAddress || !isAddress(vaultAddress))) {
+    throw new ValidationError('vaultAddress must be a valid EVM address when executionMode is VAULT');
+  }
 
   return {
     ...(typeof body.id === 'string' && body.id.trim() ? { id: body.id.trim() } : {}),
@@ -329,6 +344,10 @@ function validateNewStrategyBody(body: Record<string, unknown>, isMcpCaller: boo
     executionMode,
     vaultAddress
   };
+}
+
+function singleParam(val: string | string[] | undefined): string {
+  return Array.isArray(val) ? (val[0] || '') : (val || '');
 }
 
 export function createAgentRunnerApp(deps: AgentRunnerAppDeps): Express {
@@ -684,6 +703,24 @@ export function createAgentRunnerApp(deps: AgentRunnerAppDeps): Express {
   const requireAuditReadAuth = createRequireFirebaseOrMcpAuth('read:audit', authDeps);
 
   const aiDraftGenerator = deps.aiDraftGenerator ?? createStrategyDraftGenerator();
+  const simulationEndpointsEnabled =
+    deps.allowSimulationEndpoints ?? process.env.ENABLE_SIMULATION_ENDPOINTS === 'true';
+
+  const resolveConfiguredVaultOwnerUid = (): string =>
+    (deps.vaultOwnerUid ?? process.env.VAULT_OWNER_UID ?? '').trim();
+
+  const isAuthorizedVaultOperator = (uid: string): boolean => {
+    const configuredOwnerUid = resolveConfiguredVaultOwnerUid();
+    return Boolean(configuredOwnerUid && uid === configuredOwnerUid);
+  };
+
+  class CorsOriginError extends Error {
+    constructor(message: string) {
+      super(message);
+      this.name = 'CorsOriginError';
+    }
+  }
+
   const haltedUsers = new Set<string>();
 
   function assertTradingNotHalted(uid: string, res: Response): boolean {
@@ -803,19 +840,13 @@ export function createAgentRunnerApp(deps: AgentRunnerAppDeps): Express {
         .catch(() => ({ quotes: {} as Record<string, { price: number }> }));
 
       for (const pos of matchingPositions) {
-        const unit = pos.unit || pos.symbol.split('/')[0] || pos.symbol;
         const liveQ = liveQuoteResult.quotes[pos.symbol]?.price;
-        const clientQ =
-          Number(clientMarketPrices[pos.symbol]) ||
-          Number(clientMarketPrices[`${unit}_USDC`]) ||
-          Number(clientMarketPrices[unit]) ||
-          0;
         const fallbackQ =
           pos.symbol === 'ETH/USDC' && priceFeed.getCurrentPrice() > 0
             ? priceFeed.getCurrentPrice()
             : pos.avgEntryPrice;
         const closePrice =
-          liveQ && liveQ > 0 ? liveQ : clientQ > 0 ? clientQ : fallbackQ > 0 ? fallbackQ : pos.avgEntryPrice;
+          liveQ && liveQ > 0 ? liveQ : fallbackQ > 0 ? fallbackQ : pos.avgEntryPrice;
         const closeSide: 'BUY' | 'SELL' = pos.quantity > 0 ? 'SELL' : 'BUY';
 
         try {
@@ -912,8 +943,46 @@ export function createAgentRunnerApp(deps: AgentRunnerAppDeps): Express {
   }
 
   const app = express();
-  app.use(cors());
-  app.use(express.json());
+  app.disable('x-powered-by');
+  app.use(
+    helmet({
+      contentSecurityPolicy: false,
+      frameguard: { action: 'deny' },
+      referrerPolicy: { policy: 'no-referrer' },
+      crossOriginResourcePolicy: { policy: 'cross-origin' }
+    })
+  );
+  app.use(
+    cors({
+      origin(origin, callback) {
+        if (isOriginAllowed(origin, true)) {
+          callback(null, true);
+          return;
+        }
+        callback(new CorsOriginError('Origin not allowed by CORS policy'));
+      },
+      credentials: false
+    })
+  );
+  app.use(express.json({ limit: '100kb' }));
+
+  const apiLimiter = rateLimit({
+    windowMs: 60 * 1000,
+    max: 300,
+    standardHeaders: 'draft-7',
+    legacyHeaders: false,
+    message: { error: 'Too many requests, please slow down.' }
+  });
+  const sensitiveActionLimiter = rateLimit({
+    windowMs: 60 * 1000,
+    max: 60,
+    standardHeaders: 'draft-7',
+    legacyHeaders: false,
+    message: { error: 'Rate limit exceeded for sensitive operation.' }
+  });
+  app.use('/api', apiLimiter);
+  app.use(['/api/ai', '/api/mcp/tokens', '/api/trade', '/api/kill-switch'], sensitiveActionLimiter);
+
   app.use('/api', (_req, res, next) => {
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
     res.setHeader('Pragma', 'no-cache');
@@ -987,7 +1056,7 @@ export function createAgentRunnerApp(deps: AgentRunnerAppDeps): Express {
 
   app.delete('/api/mcp/tokens/:id', requireFirebaseAuth, async (req, res) => {
     try {
-      const revoked = await repos.revokeMcpTokenForUser(req.auth!.uid, req.params.id);
+      const revoked = await repos.revokeMcpTokenForUser(req.auth!.uid, singleParam(req.params.id));
       if (!revoked) {
         res.status(404).json({ error: 'MCP connection token not found' });
         return;
@@ -1051,7 +1120,7 @@ export function createAgentRunnerApp(deps: AgentRunnerAppDeps): Express {
 
   app.get('/api/strategies/:id', requireStrategiesReadAuth, async (req, res) => {
     try {
-      const strategy = await repos.resolveStrategyByIdOrNameForUser(req.auth!.uid, req.params.id);
+      const strategy = await repos.resolveStrategyByIdOrNameForUser(req.auth!.uid, singleParam(req.params.id));
       if (!strategy) {
         res.status(404).json({ error: 'Strategy not found' });
         return;
@@ -1067,6 +1136,12 @@ export function createAgentRunnerApp(deps: AgentRunnerAppDeps): Express {
       const uid = req.auth!.uid;
       const isMcp = req.auth!.authType === 'mcp_token';
       const validated = validateNewStrategyBody(req.body || {}, isMcp);
+
+      if (validated.executionMode === 'VAULT' && !isAuthorizedVaultOperator(uid)) {
+        throw new ForbiddenError(
+          'Forbidden: caller UID is not authorized to bind server-signed VAULT strategies (set VAULT_OWNER_UID)'
+        );
+      }
 
       if (isMcp && validated.id) {
         const existing = await repos.findStrategyByIdForUser(uid, validated.id);
@@ -1114,7 +1189,7 @@ export function createAgentRunnerApp(deps: AgentRunnerAppDeps): Express {
     try {
       const uid = req.auth!.uid;
       const isMcp = req.auth!.authType === 'mcp_token';
-      const updated = await repos.setStrategyActiveForUser(uid, req.params.id, false, {
+      const updated = await repos.setStrategyActiveForUser(uid, singleParam(req.params.id), false, {
         requirePaper: isMcp
       });
       if (!updated) {
@@ -1150,7 +1225,7 @@ export function createAgentRunnerApp(deps: AgentRunnerAppDeps): Express {
     try {
       const uid = req.auth!.uid;
       const isMcp = req.auth!.authType === 'mcp_token';
-      const updated = await repos.setStrategyActiveForUser(uid, req.params.id, true, {
+      const updated = await repos.setStrategyActiveForUser(uid, singleParam(req.params.id), true, {
         requirePaper: isMcp
       });
       if (!updated) {
@@ -1186,7 +1261,7 @@ export function createAgentRunnerApp(deps: AgentRunnerAppDeps): Express {
     try {
       const uid = req.auth!.uid;
       const isMcp = req.auth!.authType === 'mcp_token';
-      const resolved = await repos.resolveStrategyByIdOrNameForUser(uid, req.params.id);
+      const resolved = await repos.resolveStrategyByIdOrNameForUser(uid, singleParam(req.params.id));
       if (!resolved) {
         res.status(404).json({ error: 'Strategy not found' });
         return;
@@ -1227,12 +1302,17 @@ export function createAgentRunnerApp(deps: AgentRunnerAppDeps): Express {
   app.post('/api/config', requireFirebaseAuth, async (req, res) => {
     try {
       const uid = req.auth!.uid;
-      const incoming = req.body || {};
-      if (incoming.active !== false && !assertTradingNotHalted(uid, res)) {
+      const validated = validateNewStrategyBody(req.body || {}, false);
+      if (validated.active !== false && !assertTradingNotHalted(uid, res)) {
         return;
       }
-      const saved = await repos.upsertStrategy(uid, incoming, {
-        forcePaperMode: incoming.executionMode === 'PAPER'
+      if (validated.executionMode === 'VAULT' && !isAuthorizedVaultOperator(uid)) {
+        throw new ForbiddenError(
+          'Forbidden: caller UID is not authorized to bind server-signed VAULT strategies (set VAULT_OWNER_UID)'
+        );
+      }
+      const saved = await repos.upsertStrategy(uid, validated, {
+        forcePaperMode: validated.executionMode === 'PAPER'
       });
       ruleEngine.setUserConfig(uid, saved);
       if (saved.executionMode === 'VAULT' && saved.vaultAddress) {
@@ -1814,11 +1894,18 @@ export function createAgentRunnerApp(deps: AgentRunnerAppDeps): Express {
       if (!assertTradingNotHalted(uid, res)) {
         return;
       }
-      const { symbol, side, orderType, quantity, price, source, aiModel, reasoning } = req.body || {};
-      const resolvedSymbol = typeof symbol === 'string' && symbol.trim() ? symbol.trim() : 'ETH/USDC';
+      const { symbol, side, orderType, quantity, source, aiModel, reasoning } = req.body || {};
+      const resolvedSymbol = normalizeQuoteSymbol(
+        typeof symbol === 'string' && symbol.trim() ? symbol.trim() : 'ETH/USDC'
+      );
       const resolvedSide = side === 'SELL' ? 'SELL' : 'BUY';
       const resolvedOrderType =
         orderType !== undefined && String(orderType).toUpperCase() === 'LIMIT' ? 'LIMIT' : 'MARKET';
+
+      const quote =
+        resolvedOrderType === 'LIMIT'
+          ? { price: 0, priceSource: 'n/a' }
+          : await quoteService.getQuote(resolvedSymbol);
 
       const correlationId = generateCorrelationId();
       const { portfolioBefore, portfolio, trade } = await repos.executePaperTradeForUser(uid, {
@@ -1826,7 +1913,7 @@ export function createAgentRunnerApp(deps: AgentRunnerAppDeps): Express {
         side: resolvedSide,
         orderType: resolvedOrderType,
         quantity: Number(quantity),
-        price: Number(price),
+        price: quote.price,
         source: source === 'AI_AGENT' || source === 'RULE_TRIGGER' ? source : 'MANUAL',
         aiModel: typeof aiModel === 'string' ? aiModel : undefined,
         reasoning: typeof reasoning === 'string' ? reasoning : undefined,
@@ -1847,7 +1934,7 @@ export function createAgentRunnerApp(deps: AgentRunnerAppDeps): Express {
         side: trade.side,
         quantity: trade.quantity,
         price: trade.price,
-        priceSource: 'manual',
+        priceSource: quote.priceSource,
         tradeId: trade.id,
         cashBeforeUsd: portfolioBefore.cashBalanceUsd,
         cashAfterUsd: portfolio.cashBalanceUsd,
@@ -1884,8 +1971,8 @@ export function createAgentRunnerApp(deps: AgentRunnerAppDeps): Express {
   app.post('/api/paper/close', requireFirebaseAuth, async (req, res) => {
     try {
       const uid = req.auth!.uid;
-      const { symbol, price } = req.body || {};
-      const resolvedSymbol = String(symbol || '').trim().toUpperCase().replace('_', '/');
+      const { symbol } = req.body || {};
+      const resolvedSymbol = normalizeQuoteSymbol(typeof symbol === 'string' ? symbol : '');
       if (!resolvedSymbol) {
         return res.status(400).json({ error: 'symbol is required' });
       }
@@ -1896,7 +1983,8 @@ export function createAgentRunnerApp(deps: AgentRunnerAppDeps): Express {
       }
 
       const closeSide: 'BUY' | 'SELL' = pos.quantity > 0 ? 'SELL' : 'BUY';
-      const closePrice = Number(price) > 0 ? Number(price) : pos.avgEntryPrice;
+      const closeQuote = await quoteService.getQuote(resolvedSymbol);
+      const closePrice = closeQuote.price;
       const correlationId = generateCorrelationId();
       const { portfolio, trade } = await repos.executePaperTradeForUser(uid, {
         symbol: resolvedSymbol,
@@ -1921,7 +2009,7 @@ export function createAgentRunnerApp(deps: AgentRunnerAppDeps): Express {
         side: trade.side,
         quantity: trade.quantity,
         price: trade.price,
-        priceSource: 'manual',
+        priceSource: closeQuote.priceSource,
         tradeId: trade.id,
         cashBeforeUsd: portfolioBefore.cashBalanceUsd,
         cashAfterUsd: portfolio.cashBalanceUsd,
@@ -1983,7 +2071,7 @@ export function createAgentRunnerApp(deps: AgentRunnerAppDeps): Express {
   app.post('/api/ai/paper-trade', requireFirebaseAuth, async (req, res) => {
     try {
       const uid = req.auth!.uid;
-      const { prompt, activeSymbol, marketPrices, forceExecute, previewOnly, options } = req.body || {};
+      const { prompt, activeSymbol, forceExecute, previewOnly, options } = req.body || {};
       const constraints: PaperTradeConstraints | undefined =
         options && typeof options === 'object' ? (options as PaperTradeConstraints) : undefined;
       const cleanPrompt = typeof prompt === 'string' ? prompt.trim() : '';
@@ -2001,14 +2089,27 @@ export function createAgentRunnerApp(deps: AgentRunnerAppDeps): Express {
           )
           .join('; ') || 'None';
 
-      const safePrices: Record<string, number> =
-        marketPrices && typeof marketPrices === 'object'
-          ? (marketPrices as Record<string, number>)
-          : { 'ETH/USDC': priceFeed.getCurrentPrice() };
+      const normalizedActive = normalizeQuoteSymbol(
+        typeof activeSymbol === 'string' && activeSymbol.trim() ? activeSymbol : 'ETH/USDC'
+      );
+      const quoteSymbols = new Set<string>([
+        'ETH/USDC',
+        normalizedActive,
+        ...Object.keys(portfolioBefore.positions)
+      ]);
+      const safePrices: Record<string, number> = {
+        'ETH/USDC': priceFeed.getCurrentPrice()
+      };
+      await Promise.allSettled(
+        Array.from(quoteSymbols).map(async (sym) => {
+          const q = await quoteService.getQuote(sym);
+          safePrices[sym] = q.price;
+        })
+      );
 
       const intent = await interpretPaperTradeWithAi({
         prompt: cleanPrompt,
-        activeSymbol: typeof activeSymbol === 'string' ? activeSymbol : 'ETH/USDC',
+        activeSymbol: normalizedActive,
         marketPrices: safePrices,
         cashBalanceUsd: portfolioBefore.cashBalanceUsd,
         openPositionsSummary: openSummary,
@@ -2053,17 +2154,13 @@ export function createAgentRunnerApp(deps: AgentRunnerAppDeps): Express {
       }
 
       const unit = intent.symbol.split('/')[0] || 'ETH';
-      const livePrice =
-        safePrices[intent.symbol] ||
-        safePrices[`${unit}_USDC`] ||
-        safePrices[unit] ||
-        intent.targetPrice;
+      const serverQuoteHint = safePrices[intent.symbol] || priceFeed.getCurrentPrice() || intent.targetPrice;
 
       // Enforce user-configured Max Budget USD guardrail from options under the prompt box
       const execEstimatePrice =
         intent.orderMode === 'MARKET' || forceExecute === true
-          ? livePrice > 0
-            ? livePrice
+          ? serverQuoteHint > 0
+            ? serverQuoteHint
             : intent.targetPrice
           : intent.targetPrice;
       const estimatedNotionalUsd = intent.quantity * execEstimatePrice;
@@ -2095,7 +2192,8 @@ export function createAgentRunnerApp(deps: AgentRunnerAppDeps): Express {
       }
 
       if (intent.orderMode === 'MARKET' || forceExecute === true) {
-        const execPrice = livePrice > 0 ? livePrice : intent.targetPrice;
+        const execQuote = await quoteService.getQuote(intent.symbol);
+        const execPrice = execQuote.price;
         const correlationId = generateCorrelationId();
         const {
           portfolioBefore: latestBefore,
@@ -2127,6 +2225,7 @@ export function createAgentRunnerApp(deps: AgentRunnerAppDeps): Express {
           side: trade.side,
           quantity: trade.quantity,
           price: trade.price,
+          priceSource: execQuote.priceSource,
           tradeId: trade.id,
           cashBeforeUsd: latestBefore.cashBalanceUsd,
           cashAfterUsd: portfolio.cashBalanceUsd,
@@ -2205,23 +2304,36 @@ export function createAgentRunnerApp(deps: AgentRunnerAppDeps): Express {
     }
   });
 
-  // Price Nudge & Reset (strictly Firebase-only simulation controls)
+  // Price Nudge & Reset (strictly Firebase-only simulation controls; gated behind ENABLE_SIMULATION_ENDPOINTS)
   app.post('/api/price/nudge', requireFirebaseAuth, (req, res) => {
-    const delta = Number(req.body.delta) || -20;
+    if (!simulationEndpointsEnabled) {
+      return res.status(403).json({ error: 'Simulation endpoints are disabled on this server.' });
+    }
+    const rawDelta = req.body?.delta;
+    const delta = rawDelta === undefined ? -20 : Number(rawDelta);
+    if (!Number.isFinite(delta) || Math.abs(delta) > 100000) {
+      return res.status(400).json({ error: 'Valid finite delta required' });
+    }
     priceFeed.nudgePrice(delta);
     res.json({ success: true, currentPrice: priceFeed.getCurrentPrice() });
   });
 
   app.post('/api/price/set', requireFirebaseAuth, (req, res) => {
-    const price = Number(req.body.price);
-    if (!price || isNaN(price)) {
-      return res.status(400).json({ error: 'Valid price required' });
+    if (!simulationEndpointsEnabled) {
+      return res.status(403).json({ error: 'Simulation endpoints are disabled on this server.' });
+    }
+    const price = Number(req.body?.price);
+    if (!Number.isFinite(price) || price <= 0) {
+      return res.status(400).json({ error: 'Valid positive price required' });
     }
     priceFeed.setPrice(price);
     res.json({ success: true, currentPrice: priceFeed.getCurrentPrice() });
   });
 
   app.post('/api/price/reset', requireFirebaseAuth, (_req, res) => {
+    if (!simulationEndpointsEnabled) {
+      return res.status(403).json({ error: 'Simulation endpoints are disabled on this server.' });
+    }
     priceFeed.resetToLive();
     res.json({ success: true, mode: 'orderbook' });
   });
@@ -2243,7 +2355,13 @@ export function createAgentRunnerApp(deps: AgentRunnerAppDeps): Express {
       const ticker = await backpackClient.getTicker(symbol);
       res.json(ticker);
     } catch (err) {
-      res.status(500).json({ error: (err as Error).message });
+      const msg = (err as Error).message || '';
+      if (msg.startsWith('Invalid ')) {
+        res.status(400).json({ error: msg });
+        return;
+      }
+      console.error('[backpack/ticker] Error:', err);
+      res.status(502).json({ error: 'Upstream market ticker unavailable' });
     }
   });
 
@@ -2253,7 +2371,13 @@ export function createAgentRunnerApp(deps: AgentRunnerAppDeps): Express {
       const depth = await backpackClient.getDepth(symbol);
       res.json(depth);
     } catch (err) {
-      res.status(500).json({ error: (err as Error).message });
+      const msg = (err as Error).message || '';
+      if (msg.startsWith('Invalid ')) {
+        res.status(400).json({ error: msg });
+        return;
+      }
+      console.error('[backpack/depth] Error:', err);
+      res.status(502).json({ error: 'Upstream market depth unavailable' });
     }
   });
 
@@ -2266,7 +2390,13 @@ export function createAgentRunnerApp(deps: AgentRunnerAppDeps): Express {
       const klines = await backpackClient.getKlines(symbol, interval, startTime, endTime);
       res.json(klines);
     } catch (err) {
-      res.status(500).json({ error: (err as Error).message });
+      const msg = (err as Error).message || '';
+      if (msg.startsWith('Invalid ')) {
+        res.status(400).json({ error: msg });
+        return;
+      }
+      console.error('[backpack/klines] Error:', err);
+      res.status(502).json({ error: 'Upstream market klines unavailable' });
     }
   });
 
@@ -2277,7 +2407,13 @@ export function createAgentRunnerApp(deps: AgentRunnerAppDeps): Express {
       const trades = await backpackClient.getTrades(symbol, limit);
       res.json(trades);
     } catch (err) {
-      res.status(500).json({ error: (err as Error).message });
+      const msg = (err as Error).message || '';
+      if (msg.startsWith('Invalid ')) {
+        res.status(400).json({ error: msg });
+        return;
+      }
+      console.error('[backpack/trades] Error:', err);
+      res.status(502).json({ error: 'Upstream market trades unavailable' });
     }
   });
 
@@ -2286,7 +2422,8 @@ export function createAgentRunnerApp(deps: AgentRunnerAppDeps): Express {
       const price = await priceFeed.syncWithBackpack();
       res.json({ success: true, price });
     } catch (err) {
-      res.status(500).json({ error: (err as Error).message });
+      console.error('[backpack/sync] Error:', err);
+      res.status(502).json({ error: 'Failed to sync price with Backpack' });
     }
   });
 
@@ -2725,11 +2862,11 @@ export function createAgentRunnerApp(deps: AgentRunnerAppDeps): Express {
   app.post('/api/orderbook/cancel', requireOrdersWriteAuth, async (req, res) => {
     try {
       const { orderId } = req.body || {};
-      if (!orderId) {
-        return res.status(400).json({ error: 'orderId required' });
+      if (typeof orderId !== 'string' || !orderId.trim() || orderId.trim().length > 128) {
+        return res.status(400).json({ error: 'Valid orderId string required' });
       }
       const uid = req.auth!.uid;
-      const idStr = String(orderId);
+      const idStr = orderId.trim();
 
       // Check ownership in MatchingEngine BEFORE or alongside MongoDB so neither layer can cancel another user's order
       const engineOrder = matchingEngine.getOrderById(idStr);
@@ -2859,7 +2996,7 @@ export function createAgentRunnerApp(deps: AgentRunnerAppDeps): Express {
   app.get('/api/audit/trades/:id', requireAuditReadAuth, async (req, res) => {
     try {
       const uid = req.auth!.uid;
-      const lookupId = req.params.id;
+      const lookupId = singleParam(req.params.id);
 
       // Early ownership check: if lookupId is an order ID, it must belong to uid.
       // This prevents a user from seeing another user's audit trail via a shared fill.
@@ -2924,53 +3061,61 @@ export function createAgentRunnerApp(deps: AgentRunnerAppDeps): Express {
   // --- Human-in-the-Loop Approvals & Admin/Live Endpoints (strictly Firebase-only) ---
   app.post('/api/trade/approve', requireFirebaseAuth, async (req, res) => {
     try {
-      const { tradeId } = req.body;
-      if (!tradeId) {
-        return res.status(400).json({ error: 'tradeId required' });
+      const { tradeId } = req.body || {};
+      if (typeof tradeId !== 'string' && typeof tradeId !== 'number') {
+        return res.status(400).json({ error: 'Valid tradeId required' });
+      }
+      const idStr = String(tradeId).trim();
+      if (!idStr || idStr.length > 128) {
+        return res.status(400).json({ error: 'Valid tradeId required' });
       }
       const uid = req.auth!.uid;
-      const idStr = String(tradeId);
       const existing = await repos.findTradeEventForUser(uid, idStr);
       if (!existing) {
         return res.status(404).json({ error: 'Pending trade not found' });
       }
 
       const isNumericId = /^\d+$/.test(idStr);
-      if (isNumericId && contractClient.vaultAddress) {
-        const result = await contractClient.approveTrade(idStr);
-        await tryAppendBestEffortAudit({
-          firebaseUid: uid,
-          correlationId: existing.correlationId || generateCorrelationId(),
-          actorType: 'WEB',
-          mode: 'VAULT',
-          eventType: 'TRADE_APPROVED',
-          status: result.outcome === 'REJECTED' || result.outcome === 'FAILED' ? 'REJECTED' : 'APPROVED',
-          outcome: result.outcome === 'REJECTED' || result.outcome === 'FAILED' ? 'REJECTED' : 'APPROVED',
-          symbol: existing.asset,
-          side: existing.action,
-          quantity: existing.amount,
-          price: existing.price,
-          priceSource: 'on_chain',
-          tradeId: idStr,
-          txHash: result.hash,
-          reason: result.reason,
-          verification: {
-            verified: true,
-            source: 'AgentVault',
-            details: 'Verified on-chain approveTrade receipt'
-          }
-        });
-        return res.json({
-          success: true,
-          mode: 'VAULT',
-          verifiedOnChain: true,
-          txHash: result.hash
-        });
+      if (isNumericId && (existing.mode === 'VAULT' || contractClient.vaultAddress)) {
+        if (!isAuthorizedVaultOperator(uid)) {
+          throw new ForbiddenError(
+            'Forbidden: only VAULT_OWNER_UID may execute on-chain AgentVault approvals'
+          );
+        }
+        if (contractClient.vaultAddress) {
+          const result = await contractClient.approveTrade(idStr);
+          await tryAppendBestEffortAudit({
+            firebaseUid: uid,
+            correlationId: existing.correlationId || generateCorrelationId(),
+            actorType: 'WEB',
+            mode: 'VAULT',
+            eventType: 'TRADE_APPROVED',
+            status: result.outcome === 'REJECTED' || result.outcome === 'FAILED' ? 'REJECTED' : 'APPROVED',
+            outcome: result.outcome === 'REJECTED' || result.outcome === 'FAILED' ? 'REJECTED' : 'APPROVED',
+            symbol: existing.asset,
+            side: existing.action,
+            quantity: existing.amount,
+            price: existing.price,
+            priceSource: 'on_chain',
+            tradeId: idStr,
+            txHash: result.hash,
+            reason: result.reason,
+            verification: {
+              verified: true,
+              source: 'AgentVault',
+              details: 'Verified on-chain approveTrade receipt'
+            }
+          });
+          return res.json({
+            success: true,
+            mode: 'VAULT',
+            verifiedOnChain: true,
+            txHash: result.hash
+          });
+        }
       }
 
-      const syntheticTxHash =
-        '0x' +
-        Array.from({ length: 64 }, () => Math.floor(Math.random() * 16).toString(16)).join('');
+      const syntheticTxHash = `0x${randomBytes(32).toString('hex')}`;
       const correlationId = existing.correlationId || generateCorrelationId();
       const approvedEvent = await eventListener.pushEventForUser(uid, {
         tradeId: idStr,
@@ -3025,49 +3170,62 @@ export function createAgentRunnerApp(deps: AgentRunnerAppDeps): Express {
 
   app.post('/api/trade/reject', requireFirebaseAuth, async (req, res) => {
     try {
-      const { tradeId, reason } = req.body;
-      if (!tradeId) {
-        return res.status(400).json({ error: 'tradeId required' });
+      const { tradeId, reason } = req.body || {};
+      if (typeof tradeId !== 'string' && typeof tradeId !== 'number') {
+        return res.status(400).json({ error: 'Valid tradeId required' });
+      }
+      const idStr = String(tradeId).trim();
+      if (!idStr || idStr.length > 128) {
+        return res.status(400).json({ error: 'Valid tradeId required' });
       }
       const uid = req.auth!.uid;
-      const idStr = String(tradeId);
-      const rejectReason = reason || 'Manually rejected by owner';
+      const rejectReason =
+        typeof reason === 'string' && reason.trim()
+          ? reason.trim().slice(0, 200)
+          : 'Manually rejected by owner';
       const existing = await repos.findTradeEventForUser(uid, idStr);
       if (!existing) {
         return res.status(404).json({ error: 'Pending trade not found' });
       }
 
       const isNumericId = /^\d+$/.test(idStr);
-      if (isNumericId && contractClient.vaultAddress) {
-        const result = await contractClient.rejectTrade(idStr, rejectReason);
-        await tryAppendBestEffortAudit({
-          firebaseUid: uid,
-          correlationId: existing.correlationId || generateCorrelationId(),
-          actorType: 'WEB',
-          mode: 'VAULT',
-          eventType: 'TRADE_REJECTED',
-          status: 'REJECTED',
-          outcome: 'REJECTED',
-          symbol: existing.asset,
-          side: existing.action,
-          quantity: existing.amount,
-          price: existing.price,
-          priceSource: 'on_chain',
-          tradeId: idStr,
-          txHash: result.hash,
-          reason: rejectReason,
-          verification: {
-            verified: true,
-            source: 'AgentVault',
-            details: 'Verified on-chain rejectTrade receipt'
-          }
-        });
-        return res.json({
-          success: true,
-          mode: 'VAULT',
-          verifiedOnChain: true,
-          txHash: result.hash
-        });
+      if (isNumericId && (existing.mode === 'VAULT' || contractClient.vaultAddress)) {
+        if (!isAuthorizedVaultOperator(uid)) {
+          throw new ForbiddenError(
+            'Forbidden: only VAULT_OWNER_UID may execute on-chain AgentVault rejections'
+          );
+        }
+        if (contractClient.vaultAddress) {
+          const result = await contractClient.rejectTrade(idStr, rejectReason);
+          await tryAppendBestEffortAudit({
+            firebaseUid: uid,
+            correlationId: existing.correlationId || generateCorrelationId(),
+            actorType: 'WEB',
+            mode: 'VAULT',
+            eventType: 'TRADE_REJECTED',
+            status: 'REJECTED',
+            outcome: 'REJECTED',
+            symbol: existing.asset,
+            side: existing.action,
+            quantity: existing.amount,
+            price: existing.price,
+            priceSource: 'on_chain',
+            tradeId: idStr,
+            txHash: result.hash,
+            reason: rejectReason,
+            verification: {
+              verified: true,
+              source: 'AgentVault',
+              details: 'Verified on-chain rejectTrade receipt'
+            }
+          });
+          return res.json({
+            success: true,
+            mode: 'VAULT',
+            verifiedOnChain: true,
+            txHash: result.hash
+          });
+        }
       }
 
       const correlationId = existing.correlationId || generateCorrelationId();
@@ -3163,13 +3321,19 @@ export function createAgentRunnerApp(deps: AgentRunnerAppDeps): Express {
         });
       }
 
+      const existingStrategies = await repos.listStrategiesByUid(uid);
+      const existingVaultStrategies = existingStrategies.filter(
+        (s) => s.executionMode === 'VAULT' && Boolean(s.vaultAddress)
+      );
+      if (existingVaultStrategies.length > 0 && !isAuthorizedVaultOperator(uid)) {
+        throw new ForbiddenError(
+          'Forbidden: only VAULT_OWNER_UID may execute on-chain AgentVault kill-switch'
+        );
+      }
+
       haltedUsers.add(uid);
       eventListener.broadcastToUser(uid, 'KILL_SWITCH_STATE', { active: true });
 
-      const clientMarketPrices =
-        body.marketPrices && typeof body.marketPrices === 'object'
-          ? (body.marketPrices as Record<string, number>)
-          : {};
       const {
         deactivatedStrategies,
         deactivatedCount,
@@ -3180,7 +3344,6 @@ export function createAgentRunnerApp(deps: AgentRunnerAppDeps): Express {
       } = await cancelUserTradesAndPositions({
         uid,
         targetSymbol: 'ALL',
-        clientMarketPrices,
         reasonPrefix: 'Kill Switch toggled',
         actorType: 'WEB',
         correlationId
@@ -3189,7 +3352,9 @@ export function createAgentRunnerApp(deps: AgentRunnerAppDeps): Express {
       const vaultStrategies = deactivatedStrategies.filter(
         (s) => s.executionMode === 'VAULT' && Boolean(s.vaultAddress)
       );
-      const targetVault = vaultStrategies[0]?.vaultAddress || contractClient.vaultAddress;
+      const targetVault = isAuthorizedVaultOperator(uid)
+        ? vaultStrategies[0]?.vaultAddress || contractClient.vaultAddress
+        : null;
 
       if (targetVault) {
         const result = await contractClient.killSwitch(targetVault);
@@ -3261,28 +3426,40 @@ export function createAgentRunnerApp(deps: AgentRunnerAppDeps): Express {
     }
   });
 
-  // Simulate trade event (strictly Firebase-only; clearly labeled SIMULATED / unverified)
+  // Simulate trade event (strictly Firebase-only; gated behind ENABLE_SIMULATION_ENDPOINTS)
   app.post('/api/simulate-trade', requireFirebaseAuth, async (req, res) => {
     try {
+      if (!simulationEndpointsEnabled) {
+        return res.status(403).json({ error: 'Simulation endpoints are disabled on this server.' });
+      }
       const uid = req.auth!.uid;
-      const { amount, price, status, reason } = req.body;
-      const syntheticTxHash =
-        '0x' +
-        Array.from({ length: 64 }, () => Math.floor(Math.random() * 16).toString(16)).join('');
+      const { amount, price, status, reason, action } = req.body || {};
+      const parsedAmount = amount === undefined ? 0.4 : Number(amount);
+      const parsedPrice = price === undefined ? priceFeed.getCurrentPrice() : Number(price);
+      if (!Number.isFinite(parsedAmount) || parsedAmount <= 0) {
+        return res.status(400).json({ error: 'amount must be a positive number' });
+      }
+      if (!Number.isFinite(parsedPrice) || parsedPrice <= 0) {
+        return res.status(400).json({ error: 'price must be a positive number' });
+      }
+      const allowedStatuses = new Set(['EXECUTED', 'PENDING_APPROVAL', 'REJECTED', 'ATTEMPTED', 'KILLED']);
+      const simStatus = typeof status === 'string' && allowedStatuses.has(status) ? status : 'EXECUTED';
+      const simAction: 'BUY' | 'SELL' = action === 'SELL' ? 'SELL' : 'BUY';
+      const syntheticTxHash = `0x${randomBytes(32).toString('hex')}`;
       const correlationId = generateCorrelationId();
-      const simStatus = status || 'EXECUTED';
-      const simReason = reason
-        ? `[SIMULATED] ${String(reason)}`
-        : '[SIMULATED] Off-chain demo trade event (unverified)';
+      const simReason =
+        typeof reason === 'string' && reason.trim()
+          ? `[SIMULATED] ${reason.trim().slice(0, 200)}`
+          : '[SIMULATED] Off-chain demo trade event (unverified)';
 
       const simulated = await eventListener.pushEventForUser(uid, {
         tradeId: `SIM-${Date.now().toString().slice(-4)}`,
         timestamp: Date.now(),
-        status: simStatus,
+        status: simStatus as 'EXECUTED' | 'PENDING_APPROVAL' | 'REJECTED' | 'ATTEMPTED' | 'KILLED',
         asset: 'ETH/USDC',
-        action: (req.body.action || 'BUY') as 'BUY' | 'SELL',
-        amount: Number(amount) || 0.4,
-        price: Number(price) || priceFeed.getCurrentPrice(),
+        action: simAction,
+        amount: parsedAmount,
+        price: parsedPrice,
         txHash: syntheticTxHash,
         reason: simReason,
         mode: 'SIMULATED',
@@ -3324,6 +3501,23 @@ export function createAgentRunnerApp(deps: AgentRunnerAppDeps): Express {
     } catch (err) {
       handleRepositoryError(res, err, 'Failed to simulate trade');
     }
+  });
+
+  app.use((err: unknown, _req: Request, res: Response, next: NextFunction) => {
+    if (err instanceof CorsOriginError) {
+      res.status(403).json({ error: 'Origin not allowed by CORS policy' });
+      return;
+    }
+    if (err instanceof SyntaxError && 'body' in err) {
+      res.status(400).json({ error: 'Invalid JSON request body' });
+      return;
+    }
+    if (res.headersSent) {
+      next(err);
+      return;
+    }
+    console.error('[agent-runner] Unhandled Express error:', err);
+    res.status(500).json({ error: 'Internal server error' });
   });
 
   return app;

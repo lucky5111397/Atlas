@@ -11,7 +11,8 @@ export async function GET(req: NextRequest) {
   if (authError) return authError;
   const searchParams = req.nextUrl.searchParams;
   const symbol = searchParams.get('symbol') || 'ETH_USDC';
-  const limit = searchParams.get('limit') || '25';
+  const rawLimit = Number.parseInt(searchParams.get('limit') || '25', 10);
+  const limit = Number.isFinite(rawLimit) ? Math.min(Math.max(1, rawLimit), 100) : 25;
   const cleanSymbol = symbol.replace('BINANCE:', '').replace('USDT', '_USDC').toUpperCase();
   const asset = findCryptoAsset(cleanSymbol);
   const feedSymbol = getBackpackFeedSymbol(asset);
@@ -19,9 +20,11 @@ export async function GET(req: NextRequest) {
   // 1. Try Backpack API trades (spot & perp)
   if (isBackpackSupportedSymbol(feedSymbol)) {
     try {
-      const res = await fetch(`https://api.backpack.exchange/api/v1/trades?symbol=${feedSymbol}&limit=${limit}`, {
+      const bpParams = new URLSearchParams({ symbol: feedSymbol, limit: String(limit) });
+      const res = await fetch(`https://api.backpack.exchange/api/v1/trades?${bpParams.toString()}`, {
         headers: { 'User-Agent': 'Atlas-Client/1.0' },
-        cache: 'no-store'
+        cache: 'no-store',
+        signal: AbortSignal.timeout(5000)
       });
       if (res.ok) {
         const data = await res.json();
@@ -34,10 +37,11 @@ export async function GET(req: NextRequest) {
 
   // 2. Fallback to Binance Spot trades
   try {
-    const binanceSymbol = `${asset.id}USDT`;
-    const bRes = await fetch(`https://api.binance.com/api/v3/trades?symbol=${binanceSymbol}&limit=${limit}`, {
+    const binParams = new URLSearchParams({ symbol: `${asset.id}USDT`, limit: String(limit) });
+    const bRes = await fetch(`https://api.binance.com/api/v3/trades?${binParams.toString()}`, {
       headers: { 'User-Agent': 'Atlas-Client/1.0' },
-      cache: 'no-store'
+      cache: 'no-store',
+      signal: AbortSignal.timeout(5000)
     });
     if (bRes.ok) {
       const bData = await bRes.json();

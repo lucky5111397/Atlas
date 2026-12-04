@@ -54,8 +54,11 @@ import { PriceFeedService } from './priceFeed.js';
 import {
   AGENT_VAULT_ABI,
   ContractClient,
+  VaultSignerNotConfiguredError,
   inspectAgentVaultReceipt
 } from './contractClient.js';
+import { BackpackClient } from './backpackClient.js';
+import { isOriginAllowed } from './security/originAllowlist.js';
 import { RuleEngine } from './ruleEngine.js';
 import { EventListenerService } from './eventListener.js';
 import type { TradeEventPayload } from '../../shared/types/agentConfig.js';
@@ -226,6 +229,8 @@ async function createFullTestContext(options?: {
   initialQuotes?: Record<string, QuoteOverrideInput | null>;
   initialVaultAddress?: string;
   failAuditOnEventType?: string;
+  vaultOwnerUid?: string;
+  allowSimulationEndpoints?: boolean;
 }) {
   const mcpCol = createInMemoryCollection<McpTokenDocument>([
     (d) => d.tokenHash,
@@ -269,6 +274,8 @@ async function createFullTestContext(options?: {
   const contractClient = new ContractClient(options?.initialVaultAddress ?? '');
   let contractSubmitCalls = 0;
   let contractKillCalls = 0;
+  let contractApproveCalls = 0;
+  let contractRejectCalls = 0;
   const origSetVault = contractClient.setVaultAddress.bind(contractClient);
   let setVaultCalls = 0;
   contractClient.setVaultAddress = (addr: string) => {
@@ -278,6 +285,26 @@ async function createFullTestContext(options?: {
   contractClient.submitTrade = async () => {
     contractSubmitCalls++;
     throw new Error('ContractClient.submitTrade must never be invoked for PAPER actions');
+  };
+  contractClient.approveTrade = async () => {
+    contractApproveCalls++;
+    return {
+      hash: '0x2222' as `0x${string}`,
+      receipt: {} as any,
+      outcome: 'EXECUTED' as const,
+      attempted: true,
+      decodedEvents: []
+    };
+  };
+  contractClient.rejectTrade = async () => {
+    contractRejectCalls++;
+    return {
+      hash: '0x3333' as `0x${string}`,
+      receipt: {} as any,
+      outcome: 'REJECTED' as const,
+      attempted: true,
+      decodedEvents: []
+    };
   };
   contractClient.killSwitch = async () => {
     contractKillCalls++;
@@ -306,6 +333,8 @@ async function createFullTestContext(options?: {
     eventListener,
     marketQuoteService: quoteService,
     previewTtlMs: options?.previewTtlMs,
+    vaultOwnerUid: options?.vaultOwnerUid,
+    allowSimulationEndpoints: options?.allowSimulationEndpoints ?? true,
     auth: {
       isFirebaseConfigured: () => true,
       verifyFirebaseToken: async (tok) => {
@@ -388,7 +417,12 @@ async function createFullTestContext(options?: {
       fillRepo,
       auditRepo
     },
-    getContractCalls: () => ({ contractSubmitCalls, contractKillCalls, setVaultCalls }),
+    getContractCalls: () => ({
+      contractSubmitCalls,
+      contractKillCalls,
+      setVaultCalls
+    }),
+    getApprovalCalls: () => ({ contractApproveCalls, contractRejectCalls }),
     setFailNextAuditEventType: (t: string | null) => {
       failNextAuditEventType = t;
     },
@@ -766,7 +800,9 @@ test('Paper preview/execute enforces LIMIT rejection, zero mutation on preview, 
       headers: { Authorization: `Bearer ${aliceToken}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({ previewId: pRollback.previewId, idempotencyKey: 'idem-rollback' })
     });
-    assert.equal(failedAuditExec.status, 400);
+    assert.equal(failedAuditExec.status, 500);
+    const failedAuditBody = await failedAuditExec.text();
+    assert.ok(!failedAuditBody.includes('Simulated audit store failure'));
 
     const portfolioAfterRollback = await (
       await fetch(`${ctx.baseUrl}/api/paper/portfolio`, {
@@ -1603,6 +1639,188 @@ test('AI agent honors options (Max Budget cap, CANCEL pair, CSV export) and bloc
     assert.ok(csvText.includes('Trade ID,Timestamp (ISO),Symbol,Asset,Side'));
     assert.ok(csvText.includes('SOL/USDC,SOL,BUY'));
     assert.ok(csvText.includes('SOL/USDC,SOL,SELL'));
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('Security hardening: read-only ContractClient, non-loopback key isolation, CORS allowlist, VAULT owner ACL, server paper quotes, and simulation gating', async () => {
+  const prevAllowAnvil = process.env.ALLOW_ANVIL_DEV_KEYS;
+  const prevAgentKey = process.env.AGENT_PRIVATE_KEY;
+  const prevOwnerKey = process.env.OWNER_PRIVATE_KEY;
+  delete process.env.AGENT_PRIVATE_KEY;
+  delete process.env.OWNER_PRIVATE_KEY;
+  delete process.env.ALLOW_ANVIL_DEV_KEYS;
+
+  try {
+    // 1. ContractClient operates read-only without silent hardcoded keys
+    const readOnlyClient = new ContractClient('', 'http://127.0.0.1:8545');
+    assert.equal(readOnlyClient.agentAccount, null);
+    assert.equal(readOnlyClient.ownerAccount, null);
+    readOnlyClient.setVaultAddress('0x1111111111111111111111111111111111111111');
+    await assert.rejects(() => readOnlyClient.submitTrade(0.1, 2500), VaultSignerNotConfiguredError);
+    await assert.rejects(() => readOnlyClient.approveTrade('1'), VaultSignerNotConfiguredError);
+    await assert.rejects(() => readOnlyClient.killSwitch(), VaultSignerNotConfiguredError);
+
+    // 2. ALLOW_ANVIL_DEV_KEYS=true must NEVER enable Anvil keys on non-loopback RPC URLs
+    process.env.ALLOW_ANVIL_DEV_KEYS = 'true';
+    const remoteClient = new ContractClient('', 'https://mainnet.infura.io/v3/demo');
+    assert.equal(remoteClient.agentAccount, null);
+    assert.equal(remoteClient.ownerAccount, null);
+
+    const localClient = new ContractClient('', 'http://127.0.0.1:8545');
+    assert.ok(localClient.agentAccount);
+    assert.ok(localClient.ownerAccount);
+  } finally {
+    if (prevAllowAnvil === undefined) delete process.env.ALLOW_ANVIL_DEV_KEYS;
+    else process.env.ALLOW_ANVIL_DEV_KEYS = prevAllowAnvil;
+    if (prevAgentKey === undefined) delete process.env.AGENT_PRIVATE_KEY;
+    else process.env.AGENT_PRIVATE_KEY = prevAgentKey;
+    if (prevOwnerKey === undefined) delete process.env.OWNER_PRIVATE_KEY;
+    else process.env.OWNER_PRIVATE_KEY = prevOwnerKey;
+  }
+
+  // 3. Origin allowlist & Backpack query validation
+  assert.equal(isOriginAllowed('http://localhost:3000'), true);
+  assert.equal(isOriginAllowed('https://evil.example'), false);
+
+  const bp = new BackpackClient();
+  await assert.rejects(() => bp.getTicker('ETH_USDC&inject=1'), /Invalid market symbol/);
+  await assert.rejects(() => bp.getKlines('ETH_USDC', 'invalid_tf'), /Invalid kline interval/);
+
+  // 4. Simulation endpoints gated closed when allowSimulationEndpoints=false
+  const gatedCtx = await createFullTestContext({ allowSimulationEndpoints: false });
+  try {
+    for (const [path, body] of [
+      ['/api/price/nudge', { delta: -10 }],
+      ['/api/price/set', { price: 1200 }],
+      ['/api/price/reset', {}],
+      ['/api/simulate-trade', { amount: 0.1 }]
+    ] as const) {
+      const r = await fetch(`${gatedCtx.baseUrl}${path}`, {
+        method: 'POST',
+        headers: { Authorization: 'Bearer fb-alice', 'Content-Type': 'application/json' },
+        body: JSON.stringify(body)
+      });
+      assert.equal(r.status, 403, `Expected 403 when simulation disabled for ${path}`);
+    }
+  } finally {
+    await gatedCtx.close();
+  }
+
+  // 5. Cross-user VAULT isolation, CORS 403, POST /api/config validation, and server-side paper prices
+  const aliceVault = '0xCf7Ed3AccA5a467e9e704C703E8D87F634fB0Fc9';
+  const ctx = await createFullTestContext({
+    initialVaultAddress: aliceVault,
+    vaultOwnerUid: 'uid-alice',
+    allowSimulationEndpoints: true
+  });
+
+  try {
+    // Disallowed CORS origin is rejected with 403
+    const corsEvil = await fetch(`${ctx.baseUrl}/api/health`, {
+      headers: { Origin: 'https://evil.example' }
+    });
+    assert.equal(corsEvil.status, 403);
+
+    // Invalid POST /api/config payload returns 400
+    const badConfig = await fetch(`${ctx.baseUrl}/api/config`, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer fb-alice', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'Bad', action: 'BUY', tradeAmount: -5 })
+    });
+    assert.equal(badConfig.status, 400);
+
+    // Non-owner Bob cannot save a VAULT strategy (403)
+    const bobVaultStrat = await fetch(`${ctx.baseUrl}/api/strategies`, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer fb-bob', 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Bob Hijack',
+        assetPair: 'ETH/USDC',
+        action: 'BUY',
+        trigger: { asset: 'ETH/USDC', type: 'PRICE_BELOW', targetPrice: 2400 },
+        tradeAmount: 0.2,
+        spendingCap: { maxPerTradeSpend: 1, maxTotalSpend: 5 },
+        approvalThreshold: { thresholdAmount: 0.5 },
+        executionMode: 'VAULT',
+        vaultAddress: aliceVault
+      })
+    });
+    assert.equal(bobVaultStrat.status, 403);
+
+    // Non-owner Bob's pending numeric trade cannot invoke on-chain approveTrade (403)
+    ctx.legacyTradeEventsByUid.set('uid-bob', [
+      {
+        tradeId: '42',
+        timestamp: Date.now(),
+        status: 'PENDING_APPROVAL',
+        asset: 'ETH/USDC',
+        action: 'BUY',
+        amount: 1,
+        price: 2500,
+        mode: 'VAULT',
+        verifiedOnChain: true
+      }
+    ]);
+    const bobApprove = await fetch(`${ctx.baseUrl}/api/trade/approve`, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer fb-bob', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ tradeId: '42' })
+    });
+    assert.equal(bobApprove.status, 403);
+
+    // Bob calling /api/kill-switch with only PAPER strategies deactivates Bob's strategies cleanly
+    // without touching Alice's configured server AgentVault
+    const bobPaperKill = await fetch(`${ctx.baseUrl}/api/kill-switch`, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer fb-bob' }
+    });
+    assert.equal(bobPaperKill.status, 200);
+    assert.equal((ctx.getContractCalls() as { contractKillCalls: number }).contractKillCalls, 0);
+
+    // Owner Alice calling /api/kill-switch executes on-chain killSwitch and engages kill-switch halt
+    const aliceKill = await fetch(`${ctx.baseUrl}/api/kill-switch`, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer fb-alice' }
+    });
+    assert.equal(aliceKill.status, 200);
+    assert.equal((ctx.getContractCalls() as { contractKillCalls: number }).contractKillCalls, 1);
+
+    // Disengage kill-switch before exercising paper trade price enforcement
+    const aliceResume = await fetch(`${ctx.baseUrl}/api/kill-switch`, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer fb-alice', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ active: false })
+    });
+    assert.equal(aliceResume.status, 200);
+
+    // POST /api/price/set rejects non-positive prices
+    const badPriceSet = await fetch(`${ctx.baseUrl}/api/price/set`, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer fb-alice', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ price: -100 })
+    });
+    assert.equal(badPriceSet.status, 400);
+
+    // POST /api/paper/trade and /api/paper/close ignore forged client prices and use server quote ($2500)
+    const forgedTradeRes = await fetch(`${ctx.baseUrl}/api/paper/trade`, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer fb-alice', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ symbol: 'ETH/USDC', side: 'BUY', quantity: 1, price: 0.01 })
+    });
+    assert.equal(forgedTradeRes.status, 200);
+    const forgedTradeJson = (await forgedTradeRes.json()) as { trade: { price: number } };
+    assert.equal(forgedTradeJson.trade.price, 2500);
+
+    const forgedCloseRes = await fetch(`${ctx.baseUrl}/api/paper/close`, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer fb-alice', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ symbol: 'ETH/USDC', price: 999999 })
+    });
+    assert.equal(forgedCloseRes.status, 200);
+    const forgedCloseJson = (await forgedCloseRes.json()) as { trade: { price: number } };
+    assert.equal(forgedCloseJson.trade.price, 2500);
   } finally {
     await ctx.close();
   }

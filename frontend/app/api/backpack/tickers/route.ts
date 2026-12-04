@@ -27,7 +27,8 @@ export async function GET(req: NextRequest) {
   try {
     const bpRes = await fetch('https://api.backpack.exchange/api/v1/tickers', {
       headers: { 'User-Agent': 'Atlas-Client/1.0' },
-      cache: 'no-store'
+      cache: 'no-store',
+      signal: AbortSignal.timeout(5000)
     });
     if (bpRes.ok) {
       const rows = await bpRes.json();
@@ -82,7 +83,8 @@ export async function GET(req: NextRequest) {
         `https://api.binance.com/api/v3/ticker/24hr?symbols=${encodeURIComponent(JSON.stringify(syms))}`,
         {
           headers: { 'User-Agent': 'Atlas-Client/1.0' },
-          cache: 'no-store'
+          cache: 'no-store',
+          signal: AbortSignal.timeout(5000)
         }
       );
       if (binRes.ok) {

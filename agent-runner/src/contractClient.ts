@@ -3,6 +3,7 @@ import {
   createWalletClient,
   decodeEventLog,
   http,
+  isAddress,
   parseEther,
   formatEther,
   type Address,
@@ -160,14 +161,42 @@ export interface SubmittedVaultTradeResult extends InspectedVaultReceipt {
   receipt: unknown;
 }
 
-const DEFAULT_AGENT_KEY: Hex = '0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d';
-const DEFAULT_OWNER_KEY: Hex = '0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80';
+// Public Foundry/Anvil deterministic dev keys — NEVER funded with real assets and ONLY
+// usable when ALLOW_ANVIL_DEV_KEYS=true against a loopback RPC URL (127.0.0.1 / localhost).
+const ANVIL_DEV_AGENT_KEY: Hex = '0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d';
+const ANVIL_DEV_OWNER_KEY: Hex = '0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80';
 
-function resolvePrivateKey(raw: string | undefined, fallback: Hex): Hex {
+export class VaultSignerNotConfiguredError extends Error {
+  constructor(role: 'agent' | 'owner') {
+    super(
+      `Vault ${role} signer is not configured. Set ${role === 'agent' ? 'AGENT_PRIVATE_KEY' : 'OWNER_PRIVATE_KEY'} (or set ALLOW_ANVIL_DEV_KEYS=true with a loopback RPC_URL).`
+    );
+    this.name = 'VaultSignerNotConfiguredError';
+  }
+}
+
+export function isLoopbackRpcUrl(rpcUrl: string): boolean {
+  try {
+    const parsed = new URL(rpcUrl);
+    const host = parsed.hostname.toLowerCase();
+    return host === '127.0.0.1' || host === 'localhost' || host === '::1' || host === '[::1]';
+  } catch {
+    return false;
+  }
+}
+
+function resolvePrivateKey(
+  raw: string | undefined,
+  anvilFallback: Hex,
+  rpcUrl: string
+): Hex | null {
   if (raw && /^0x[0-9a-fA-F]{64}$/.test(raw.trim())) {
     return raw.trim() as Hex;
   }
-  return fallback;
+  if (process.env.ALLOW_ANVIL_DEV_KEYS === 'true' && isLoopbackRpcUrl(rpcUrl)) {
+    return anvilFallback;
+  }
+  return null;
 }
 
 export interface ReceiptLogLike {
@@ -259,11 +288,11 @@ export function inspectAgentVaultReceipt(
 export class ContractClient {
   public publicClient: ReturnType<typeof createPublicClient>;
   public walletClient: ReturnType<typeof createWalletClient>;
-  public agentAccount: ReturnType<typeof privateKeyToAccount>;
+  public agentAccount: ReturnType<typeof privateKeyToAccount> | null = null;
   public vaultAddress: Address | null = null;
   public rpcUrl: string;
 
-  public ownerAccount: ReturnType<typeof privateKeyToAccount>;
+  public ownerAccount: ReturnType<typeof privateKeyToAccount> | null = null;
 
   constructor(
     vaultAddress?: string,
@@ -272,13 +301,28 @@ export class ContractClient {
     ownerPrivateKey?: string
   ) {
     this.rpcUrl = rpcUrl;
-    this.agentAccount = privateKeyToAccount(
-      resolvePrivateKey(agentPrivateKey ?? process.env.AGENT_PRIVATE_KEY, DEFAULT_AGENT_KEY)
+    const resolvedAgentKey = resolvePrivateKey(
+      agentPrivateKey ?? process.env.AGENT_PRIVATE_KEY,
+      ANVIL_DEV_AGENT_KEY,
+      this.rpcUrl
     );
-    this.ownerAccount = privateKeyToAccount(
-      resolvePrivateKey(ownerPrivateKey ?? process.env.OWNER_PRIVATE_KEY, DEFAULT_OWNER_KEY)
+    this.agentAccount = resolvedAgentKey ? privateKeyToAccount(resolvedAgentKey) : null;
+
+    const resolvedOwnerKey = resolvePrivateKey(
+      ownerPrivateKey ?? process.env.OWNER_PRIVATE_KEY,
+      ANVIL_DEV_OWNER_KEY,
+      this.rpcUrl
     );
-    this.vaultAddress = (vaultAddress as Address) || (process.env.VAULT_ADDRESS as Address) || null;
+    this.ownerAccount = resolvedOwnerKey ? privateKeyToAccount(resolvedOwnerKey) : null;
+
+    const candidateVault = (vaultAddress || process.env.VAULT_ADDRESS || '').trim();
+    if (candidateVault) {
+      if (isAddress(candidateVault)) {
+        this.vaultAddress = candidateVault as Address;
+      } else {
+        console.warn('[ContractClient] Ignoring malformed vaultAddress in initialization');
+      }
+    }
 
     this.publicClient = createPublicClient({
       chain: localhost,
@@ -292,11 +336,35 @@ export class ContractClient {
   }
 
   public setVaultAddress(address: string): void {
-    this.vaultAddress = address as Address;
+    const trimmed = String(address || '').trim();
+    if (!trimmed) {
+      this.vaultAddress = null;
+      return;
+    }
+    if (!isAddress(trimmed)) {
+      throw new Error('Invalid vaultAddress');
+    }
+    this.vaultAddress = trimmed as Address;
+  }
+
+  private resolveTargetVault(vaultAddressOverride?: string): Address | null {
+    const candidate = (vaultAddressOverride ?? '').trim();
+    if (candidate) {
+      if (!isAddress(candidate)) {
+        throw new Error('Invalid vault address');
+      }
+      return candidate as Address;
+    }
+    return this.vaultAddress;
   }
 
   public async getVaultState(vaultAddressOverride?: string) {
-    const targetVault = (vaultAddressOverride as Address) || this.vaultAddress;
+    let targetVault: Address | null = null;
+    try {
+      targetVault = this.resolveTargetVault(vaultAddressOverride);
+    } catch {
+      return null;
+    }
     if (!targetVault) return null;
     try {
       const data = await this.publicClient.readContract({
@@ -326,12 +394,18 @@ export class ContractClient {
     recipient?: string,
     vaultAddressOverride?: string
   ): Promise<SubmittedVaultTradeResult> {
-    const targetVault = (vaultAddressOverride as Address) || this.vaultAddress;
+    const targetVault = this.resolveTargetVault(vaultAddressOverride);
     if (!targetVault) {
       throw new Error('Vault address not set in contract client');
     }
+    if (!this.agentAccount) {
+      throw new VaultSignerNotConfiguredError('agent');
+    }
+    if (recipient && !isAddress(recipient.trim())) {
+      throw new Error('Invalid recipient address');
+    }
 
-    const targetRecipient = (recipient as Address) || this.agentAccount.address;
+    const targetRecipient = (recipient?.trim() as Address) || this.agentAccount.address;
     const amountWei = parseEther(amountEth.toString());
     const priceScaled = BigInt(Math.round(priceUsd * 100));
 
@@ -354,8 +428,9 @@ export class ContractClient {
   }
 
   public async approveTrade(tradeId: number | string, vaultAddressOverride?: string) {
-    const targetVault = (vaultAddressOverride as Address) || this.vaultAddress;
+    const targetVault = this.resolveTargetVault(vaultAddressOverride);
     if (!targetVault) throw new Error('Vault address not set');
+    if (!this.ownerAccount) throw new VaultSignerNotConfiguredError('owner');
     const hash = await this.walletClient.writeContract({
       address: targetVault,
       abi: AGENT_VAULT_ABI,
@@ -374,8 +449,9 @@ export class ContractClient {
     reason: string = 'Manually rejected by owner',
     vaultAddressOverride?: string
   ) {
-    const targetVault = (vaultAddressOverride as Address) || this.vaultAddress;
+    const targetVault = this.resolveTargetVault(vaultAddressOverride);
     if (!targetVault) throw new Error('Vault address not set');
+    if (!this.ownerAccount) throw new VaultSignerNotConfiguredError('owner');
     const hash = await this.walletClient.writeContract({
       address: targetVault,
       abi: AGENT_VAULT_ABI,
@@ -390,8 +466,9 @@ export class ContractClient {
   }
 
   public async killSwitch(vaultAddressOverride?: string) {
-    const targetVault = (vaultAddressOverride as Address) || this.vaultAddress;
+    const targetVault = this.resolveTargetVault(vaultAddressOverride);
     if (!targetVault) throw new Error('Vault address not set');
+    if (!this.ownerAccount) throw new VaultSignerNotConfiguredError('owner');
     const hash = await this.walletClient.writeContract({
       address: targetVault,
       abi: AGENT_VAULT_ABI,

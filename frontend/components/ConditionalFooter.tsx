@@ -100,7 +100,7 @@ export const ConditionalFooter: React.FC = () => {
               </li>
               <li>
                 <a
-                  href="https://github.com/iamkaifyyy/atlas"
+                  href="https://github.com/lucky5111397/Atlas"
                   target="_blank"
                   rel="noopener noreferrer"
                   className="hover:text-[#c24127] transition"

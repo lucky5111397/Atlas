@@ -7,15 +7,9 @@ import "../src/MockPriceFeed.sol";
 
 contract DeployScript is Script {
     function run() external returns (MockPriceFeed priceFeed, AgentVault vault) {
-        uint256 deployerPrivateKey = vm.envOr(
-            "PRIVATE_KEY",
-            uint256(0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80) // default anvil key 0
-        );
-
-        address agentAddress = vm.envOr(
-            "AGENT_ADDRESS",
-            address(0x70997970C51812dc3A010C7d01b50e0d17dc79C8) // default anvil key 1
-        );
+        // Require explicit env vars instead of embedding private keys in source.
+        uint256 deployerPrivateKey = vm.envUint("PRIVATE_KEY");
+        address agentAddress = vm.envAddress("AGENT_ADDRESS");
 
         vm.startBroadcast(deployerPrivateKey);
 

@@ -347,7 +347,7 @@ export const LandingSections: React.FC = () => {
               <ul className="space-y-2.5 text-xs text-stone-500">
                 <li>
                   <a
-                    href="https://github.com/iamkaifyyy/atlas"
+                    href="https://github.com/lucky5111397/Atlas"
                     target="_blank"
                     rel="noopener noreferrer"
                     className="hover:text-[#141614] transition"
