@@ -3,17 +3,18 @@ import { MarketDetailView } from '../../../components/markets/MarketDetailView';
 import { findCryptoAssetBySlug } from '../../../lib/cryptoAssets';
 
 interface MarketSlugPageProps {
-  params: {
+  params: Promise<{
     slug: string;
-  };
+  }>;
 }
 
-export function generateMetadata({ params }: MarketSlugPageProps): Metadata {
+export async function generateMetadata({ params }: MarketSlugPageProps): Promise<Metadata> {
+  const { slug } = await params;
   const decoded = (() => {
     try {
-      return decodeURIComponent(params.slug);
+      return decodeURIComponent(slug);
     } catch {
-      return params.slug;
+      return slug;
     }
   })();
   const asset = findCryptoAssetBySlug(decoded);
@@ -31,6 +32,7 @@ export function generateMetadata({ params }: MarketSlugPageProps): Metadata {
   };
 }
 
-export default function MarketDetailPage({ params }: MarketSlugPageProps) {
-  return <MarketDetailView slug={params.slug} />;
+export default async function MarketDetailPage({ params }: MarketSlugPageProps) {
+  const { slug } = await params;
+  return <MarketDetailView slug={slug} />;
 }

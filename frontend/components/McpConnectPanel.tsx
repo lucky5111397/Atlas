@@ -385,7 +385,7 @@ export const McpConnectPanel: React.FC = () => {
                   : 'READ-ONLY MCP'}
               </span>
               <span className="font-mono text-[11px] text-stone-500">
-                // {orderedSelectedPermissions.length} of {ALL_PERMISSION_ORDER.length} scopes selected
+                {'// '}{orderedSelectedPermissions.length} of {ALL_PERMISSION_ORDER.length} scopes selected
               </span>
             </div>
             <h2

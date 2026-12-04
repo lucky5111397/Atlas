@@ -1,5 +1,5 @@
 {
-  "name": "agent-finance-nocode",
+  "name": "atlas",
   "version": "1.0.0",
   "private": true,
   "description": "Autonomous AI trading agent with on-chain hard caps, kill switch, and live order book",
@@ -19,6 +19,7 @@
   },
   "overrides": {
     "react": "18.3.1",
-    "react-dom": "18.3.1"
+    "react-dom": "18.3.1",
+    "@grpc/grpc-js": "^1.14.7"
   }
 }

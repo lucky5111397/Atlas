@@ -402,7 +402,7 @@ export default function VaultPage() {
               ESCROW VAULT • TRADINGVIEW PNL • LEDGER
             </span>
             <span className="font-mono text-[11px] text-stone-500 hidden sm:inline">
-              // SOLANA WALLET ADAPTER
+              {'// SOLANA WALLET ADAPTER'}
             </span>
           </div>
           <h1 className="text-2xl sm:text-3xl font-semibold tracking-[-0.03em] text-stone-900">

@@ -191,7 +191,7 @@ export default function McpPage() {
               MODEL CONTEXT PROTOCOL
             </span>
             <span className="font-mono text-[11px] text-stone-500 hidden sm:inline">
-              // SCOPED PAPER &amp; LOCAL-BOOK MCP SERVER
+              {'// SCOPED PAPER & LOCAL-BOOK MCP SERVER'}
             </span>
           </div>
           <h1 className="text-2xl sm:text-3xl font-semibold tracking-[-0.03em] text-stone-900">
