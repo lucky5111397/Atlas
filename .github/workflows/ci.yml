@@ -1,0 +1,55 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  node-workspaces:
+    name: Build, Lint & Test (Node Workspaces)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck & build workspaces
+        run: npm run build
+
+      - name: Lint frontend
+        run: npm run lint --workspace=frontend
+
+      - name: Test agent-runner
+        run: npm test --workspace=agent-runner
+
+      - name: Test mcp-server
+        run: npm test --workspace=mcp-server
+
+  contracts:
+    name: Foundry Contract Tests
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Foundry
+        uses: foundry-rs/foundry-toolchain@v1
+
+      - name: Build & test contracts
+        working-directory: contracts
+        run: forge test -vv
